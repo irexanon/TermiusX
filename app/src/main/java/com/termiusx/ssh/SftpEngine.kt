@@ -1,0 +1,215 @@
+package com.termiusx.ssh
+
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.jcraft.jsch.ChannelSftp
+import com.jcraft.jsch.Session
+import com.jcraft.jsch.SftpATTRS
+import com.jcraft.jsch.SftpProgressMonitor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class SftpFileItem(
+    val name: String,
+    val fullPath: String,
+    val isDirectory: Boolean,
+    val isSymlink: Boolean,
+    val sizeBytes: Long,
+    val modifiedEpochSec: Long,
+    val permissionsString: String,
+    val octalPermissions: Int
+)
+
+class SftpClientSession(
+    val sessionsChain: List<Session>,
+    val primarySession: Session,
+    private val channelSftp: ChannelSftp
+) {
+    fun isConnected(): Boolean = primarySession.isConnected && channelSftp.isConnected
+
+    suspend fun pwd(): String = withContext(Dispatchers.IO) {
+        channelSftp.pwd()
+    }
+
+    suspend fun listDirectory(path: String): List<SftpFileItem> = withContext(Dispatchers.IO) {
+        val normalized = if (path.isBlank()) "/" else path
+        @Suppress("UNCHECKED_CAST")
+        val entries = channelSftp.ls(normalized) as java.util.Vector<ChannelSftp.LsEntry>
+        entries
+            .filter { it.filename != "." && it.filename != ".." }
+            .map { entry ->
+                val attrs: SftpATTRS = entry.attrs
+                val perms = attrs.permissionsString ?: "----------"
+                val childPath = if (normalized.endsWith("/")) {
+                    normalized + entry.filename
+                } else {
+                    "$normalized/${entry.filename}"
+                }
+                SftpFileItem(
+                    name = entry.filename,
+                    fullPath = childPath,
+                    isDirectory = attrs.isDir,
+                    isSymlink = attrs.isLink,
+                    sizeBytes = attrs.size,
+                    modifiedEpochSec = attrs.mTime.toLong(),
+                    permissionsString = perms,
+                    octalPermissions = attrs.permissions and 0xFFF
+                )
+            }
+            .sortedWith(compareByDescending<SftpFileItem> { it.isDirectory }.thenBy { it.name.lowercase() })
+    }
+
+    suspend fun mkdir(path: String) = withContext(Dispatchers.IO) {
+        channelSftp.mkdir(path)
+    }
+
+    suspend fun rename(oldPath: String, newPath: String) = withContext(Dispatchers.IO) {
+        channelSftp.rename(oldPath, newPath)
+    }
+
+    suspend fun chmod(octalMask: Int, path: String) = withContext(Dispatchers.IO) {
+        channelSftp.chmod(octalMask, path)
+    }
+
+    suspend fun delete(path: String, isDirectory: Boolean) = withContext(Dispatchers.IO) {
+        if (isDirectory) {
+            deleteRecursive(path)
+        } else {
+            channelSftp.rm(path)
+        }
+    }
+
+    private fun deleteRecursive(dirPath: String) {
+        @Suppress("UNCHECKED_CAST")
+        val entries = channelSftp.ls(dirPath) as java.util.Vector<ChannelSftp.LsEntry>
+        for (entry in entries) {
+            if (entry.filename == "." || entry.filename == "..") continue
+            val child = if (dirPath.endsWith("/")) "$dirPath${entry.filename}" else "$dirPath/${entry.filename}"
+            if (entry.attrs.isDir) {
+                deleteRecursive(child)
+            } else {
+                channelSftp.rm(child)
+            }
+        }
+        channelSftp.rmdir(dirPath)
+    }
+
+    suspend fun readTextFile(path: String, maxBytes: Int = 512 * 1024): String = withContext(Dispatchers.IO) {
+        val out = ByteArrayOutputStream()
+        channelSftp.get(path).use { input ->
+            val buf = ByteArray(8192)
+            var total = 0
+            while (total < maxBytes) {
+                val read = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                if (read <= 0) break
+                out.write(buf, 0, read)
+                total += read
+            }
+        }
+        out.toString(Charsets.UTF_8.name())
+    }
+
+    suspend fun writeTextFile(path: String, content: String) = withContext(Dispatchers.IO) {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        channelSftp.put(bytes.inputStream(), path, ChannelSftp.OVERWRITE)
+    }
+
+    suspend fun downloadToUri(
+        contentResolver: ContentResolver,
+        remotePath: String,
+        targetUri: Uri,
+        totalBytesHint: Long,
+        cancelled: AtomicBoolean,
+        onProgress: (transferred: Long, total: Long) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        val output = contentResolver.openOutputStream(targetUri)
+            ?: error("Unable to open destination file for writing.")
+        output.use { outStream ->
+            var transferred = 0L
+            val monitor = object : SftpProgressMonitor {
+                private var max = totalBytesHint.coerceAtLeast(1L)
+                override fun init(op: Int, src: String?, dest: String?, max: Long) {
+                    if (max > 0) this.max = max
+                    onProgress(0L, this.max)
+                }
+
+                override fun count(count: Long): Boolean {
+                    transferred += count
+                    onProgress(transferred, max)
+                    return !cancelled.get()
+                }
+
+                override fun end() {
+                    onProgress(transferred, max)
+                }
+            }
+            channelSftp.get(remotePath, outStream, monitor)
+        }
+    }
+
+    suspend fun uploadFromUri(
+        contentResolver: ContentResolver,
+        sourceUri: Uri,
+        remoteDir: String,
+        cancelled: AtomicBoolean,
+        onProgress: (transferred: Long, total: Long) -> Unit
+    ): String = withContext(Dispatchers.IO) {
+        val fileName = resolveDisplayName(contentResolver, sourceUri) ?: "upload_${System.currentTimeMillis()}"
+        val remotePath = if (remoteDir.endsWith("/")) "$remoteDir$fileName" else "$remoteDir/$fileName"
+        val sizeHint = resolveFileSize(contentResolver, sourceUri)
+        val input = contentResolver.openInputStream(sourceUri)
+            ?: error("Unable to open selected file for reading.")
+        input.use { inStream ->
+            var transferred = 0L
+            val monitor = object : SftpProgressMonitor {
+                private var max = sizeHint.coerceAtLeast(1L)
+                override fun init(op: Int, src: String?, dest: String?, max: Long) {
+                    if (max > 0) this.max = max
+                    onProgress(0L, this.max)
+                }
+
+                override fun count(count: Long): Boolean {
+                    transferred += count
+                    onProgress(transferred, max)
+                    return !cancelled.get()
+                }
+
+                override fun end() {
+                    onProgress(transferred, max)
+                }
+            }
+            channelSftp.put(inStream, remotePath, monitor, ChannelSftp.OVERWRITE)
+        }
+        remotePath
+    }
+
+    fun close() {
+        runCatching { channelSftp.disconnect() }
+        sessionsChain.asReversed().forEach { runCatching { it.disconnect() } }
+    }
+
+    companion object {
+        fun resolveDisplayName(resolver: ContentResolver, uri: Uri): String? {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) return cursor.getString(idx)
+                }
+            }
+            return uri.lastPathSegment?.substringAfterLast('/')
+        }
+
+        fun resolveFileSize(resolver: ContentResolver, uri: Uri): Long {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0) return cursor.getLong(idx)
+                }
+            }
+            return -1L
+        }
+    }
+}

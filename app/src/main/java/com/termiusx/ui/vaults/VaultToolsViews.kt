@@ -1,0 +1,1530 @@
+package com.termiusx.ui.vaults
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Password
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.termiusx.data.local.ConnectionProtocol
+import com.termiusx.data.local.HostEntity
+import com.termiusx.data.local.KeychainEntity
+import com.termiusx.data.local.KeychainEntryType
+import com.termiusx.data.local.KnownHostEntity
+import com.termiusx.data.local.PortForwardEntity
+import com.termiusx.data.local.PortForwardType
+import com.termiusx.data.local.SessionLogEntity
+import com.termiusx.data.local.SnippetEntity
+import com.termiusx.ssh.SshKeyAlgorithm
+import com.termiusx.terminal.TerminalTabState
+import com.termiusx.ui.TermiVaultViewModel
+import com.termiusx.ui.components.ConfirmDestructiveDialog
+import com.termiusx.ui.components.EmptyOrFilteredState
+import com.termiusx.ui.components.StatusPillBadge
+import com.termiusx.ui.theme.JetBrainsMonoFamily
+import com.termiusx.ui.theme.TermiVaultThemeExtras
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun KeychainSection(
+    entries: List<KeychainEntity>,
+    searchQuery: String,
+    viewModel: TermiVaultViewModel
+) {
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var showGenerateDialog by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var showPasswordDialog by remember { mutableStateOf(false) }
+    var inspectedKey by remember { mutableStateOf<KeychainEntity?>(null) }
+    var pendingDeleteKey by remember { mutableStateOf<KeychainEntity?>(null) }
+
+    val filtered = remember(entries, searchQuery) {
+        if (searchQuery.isBlank()) entries
+        else entries.filter {
+            it.label.contains(searchQuery, ignoreCase = true) ||
+                it.username.contains(searchQuery, ignoreCase = true) ||
+                it.algorithm.contains(searchQuery, ignoreCase = true)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { showGenerateDialog = true },
+                shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier.weight(1f).testTag("btn_generate_key")
+            ) {
+                Icon(Icons.Filled.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Generate", style = MaterialTheme.typography.labelLarge)
+            }
+            OutlinedButton(
+                onClick = { showImportDialog = true },
+                shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier.weight(1f).testTag("btn_import_key")
+            ) {
+                Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Import", style = MaterialTheme.typography.labelLarge)
+            }
+            OutlinedButton(
+                onClick = { showPasswordDialog = true },
+                shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier.testTag("btn_add_password")
+            ) {
+                Icon(Icons.Filled.Password, contentDescription = "Add password identity", modifier = Modifier.size(18.dp))
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            EmptyOrFilteredState(
+                icon = if (searchQuery.isNotBlank()) Icons.Filled.SearchOff else Icons.Filled.Key,
+                title = if (searchQuery.isNotBlank()) "No matching credentials" else "No Identities in Keychain",
+                subtitle = if (searchQuery.isNotBlank()) "Clear your search filter to see saved identities."
+                else "Generate an Ed25519, ECDSA, or RSA keypair locally or import your existing private key.",
+                actionLabel = if (searchQuery.isNotBlank()) "Clear Search" else "Generate SSH Key",
+                onAction = {
+                    if (searchQuery.isNotBlank()) viewModel.updateSearchQuery("")
+                    else showGenerateDialog = true
+                }
+            )
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 128.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(filtered, key = { it.id }) { item ->
+                    Card(
+                        onClick = { inspectedKey = item },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (item.entryType == KeychainEntryType.SSH_KEY.name) Icons.Filled.Key else Icons.Filled.Password,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    item.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                val sub = buildString {
+                                    append(item.algorithm)
+                                    if (item.username.isNotBlank()) append(" • ${item.username}")
+                                }
+                                Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (item.fingerprintSha256.isNotBlank()) {
+                                    Text(
+                                        item.fingerprintSha256,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (item.publicKey.isNotBlank()) {
+                                IconButton(onClick = {
+                                    clipboard.setText(AnnotatedString(item.publicKey))
+                                    viewModel.postMessage("Public key copied to clipboard")
+                                }) {
+                                    Icon(
+                                        Icons.Filled.ContentCopy,
+                                        contentDescription = "Copy ${item.label} public key",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { pendingDeleteKey = item }) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "Delete ${item.label}",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showGenerateDialog) {
+        var label by remember { mutableStateOf("") }
+        var username by remember { mutableStateOf("") }
+        var algorithm by remember { mutableStateOf(SshKeyAlgorithm.ED25519) }
+        var passphrase by remember { mutableStateOf("") }
+        var showPass by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showGenerateDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Generate SSH Keypair", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = label,
+                        onValueChange = { label = it },
+                        label = { Text("Key Label (e.g. Work Ed25519)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        label = { Text("Default Username (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "Algorithm",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        SshKeyAlgorithm.entries.forEach { alg ->
+                            FilterChip(
+                                selected = algorithm == alg,
+                                onClick = { algorithm = alg },
+                                label = { Text(alg.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text("Passphrase (optional)") },
+                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPass = !showPass }) {
+                                Icon(
+                                    imageVector = if (showPass) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showPass) "Hide passphrase" else "Show passphrase"
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.generateAndSaveKey(label.trim(), username.trim(), algorithm, passphrase)
+                        showGenerateDialog = false
+                    }
+                ) {
+                    Text("Generate")
+                }
+            },
+            dismissButton = { TextButton(onClick = { showGenerateDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showImportDialog) {
+        var label by remember { mutableStateOf("") }
+        var username by remember { mutableStateOf("") }
+        var keyText by remember { mutableStateOf("") }
+        var passphrase by remember { mutableStateOf("") }
+        var showPass by remember { mutableStateOf(false) }
+        val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                scope.launch {
+                    viewModel.readUriAsText(uri)
+                        .onSuccess { content ->
+                            keyText = content
+                            if (label.isBlank()) label = "Imported Key"
+                        }
+                        .onFailure { err ->
+                            viewModel.postMessage("Could not read key file: ${err.message ?: "Unknown error"}")
+                        }
+                }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Import SSH Private Key", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { filePicker.launch(arrayOf("*/*")) },
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Pick Key File (PEM / OpenSSH)")
+                    }
+                    OutlinedTextField(
+                        value = label,
+                        onValueChange = { label = it },
+                        label = { Text("Key Label") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        label = { Text("Default Username (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = keyText,
+                        onValueChange = { keyText = it },
+                        label = { Text("Paste Private Key PEM") },
+                        textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 11.sp),
+                        minLines = 4,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text("Key Passphrase (if encrypted)") },
+                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPass = !showPass }) {
+                                Icon(
+                                    imageVector = if (showPass) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showPass) "Hide passphrase" else "Show passphrase"
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.importPrivateKey(label.trim(), username.trim(), keyText, passphrase)
+                        showImportDialog = false
+                    },
+                    enabled = keyText.isNotBlank()
+                ) {
+                    Text("Import Key")
+                }
+            },
+            dismissButton = { TextButton(onClick = { showImportDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showPasswordDialog) {
+        var label by remember { mutableStateOf("") }
+        var username by remember { mutableStateOf("") }
+        var password by remember { mutableStateOf("") }
+        var showPass by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showPasswordDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Save Password Identity", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = label,
+                        onValueChange = { label = it },
+                        label = { Text("Label *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        label = { Text("Username") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Password *") },
+                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPass = !showPass }) {
+                                Icon(
+                                    imageVector = if (showPass) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showPass) "Hide password" else "Show password"
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.savePasswordCredential(label.trim(), username.trim(), password)
+                        showPasswordDialog = false
+                    },
+                    enabled = label.isNotBlank() && password.isNotBlank()
+                ) {
+                    Text("Save Identity")
+                }
+            },
+            dismissButton = { TextButton(onClick = { showPasswordDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    inspectedKey?.let { key ->
+        AlertDialog(
+            onDismissRequest = { inspectedKey = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text(key.label, style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusPillBadge(
+                        label = key.algorithm,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    if (key.username.isNotBlank()) {
+                        Text("Default user: ${key.username}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (key.fingerprintSha256.isNotBlank()) {
+                        Text("SHA-256 Fingerprint", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(key.fingerprintSha256, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    if (key.publicKey.isNotBlank()) {
+                        Text("OpenSSH Public Key", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text(
+                                key.publicKey,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(10.dp),
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (key.publicKey.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(key.publicKey))
+                            viewModel.postMessage("Public key copied")
+                            inspectedKey = null
+                        }
+                    ) {
+                        Text("Copy Public Key")
+                    }
+                } else {
+                    TextButton(onClick = { inspectedKey = null }) { Text("Close") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { inspectedKey = null }) { Text("Done") }
+            }
+        )
+    }
+
+    pendingDeleteKey?.let { key ->
+        ConfirmDestructiveDialog(
+            title = "Delete Identity?",
+            message = "Remove '${key.label}' from your encrypted Keychain? Any host using it will need another credential.",
+            confirmLabel = "Delete",
+            onConfirm = { viewModel.deleteKeychain(key) },
+            onDismiss = { pendingDeleteKey = null }
+        )
+    }
+}
+
+@Composable
+fun PortForwardingSection(
+    rules: List<PortForwardEntity>,
+    hosts: List<HostEntity>,
+    activeTunnels: Map<Long, Boolean>,
+    viewModel: TermiVaultViewModel
+) {
+    val extras = TermiVaultThemeExtras
+    var showWizard by remember { mutableStateOf(false) }
+    var editingRule by remember { mutableStateOf<PortForwardEntity?>(null) }
+    var pendingDeleteRule by remember { mutableStateOf<PortForwardEntity?>(null) }
+    val sshHosts = remember(hosts) {
+        hosts.filter { it.protocol != ConnectionProtocol.LOCAL.name && it.protocol != ConnectionProtocol.TELNET.name }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${activeTunnels.count { it.value }} active tunnel(s)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(
+                onClick = { showWizard = true },
+                shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier.testTag("btn_new_port_forward")
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("New Tunnel", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        if (rules.isEmpty()) {
+            EmptyOrFilteredState(
+                icon = Icons.Filled.Router,
+                title = "No Port Forwarding Rules",
+                subtitle = "Create Local (-L), Remote (-R), or Dynamic SOCKS5 (-D) tunnels over your SSH hosts.",
+                actionLabel = "Launch Tunnel Wizard",
+                onAction = { showWizard = true }
+            )
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 128.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(rules, key = { it.id }) { rule ->
+                    val isActive = activeTunnels[rule.id] == true
+                    val parentHost = hosts.firstOrNull { it.id == rule.hostId }
+                    val type = runCatching { PortForwardType.valueOf(rule.type) }.getOrDefault(PortForwardType.LOCAL)
+                    Card(
+                        onClick = { editingRule = rule },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isActive) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
+                            }
+                        ),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isActive) extras.statusConnected else MaterialTheme.colorScheme.outline)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            rule.label,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        StatusPillBadge(
+                                            label = type.flag,
+                                            containerColor = extras.statusTunnel.copy(alpha = 0.18f),
+                                            contentColor = extras.statusTunnel
+                                        )
+                                    }
+                                    val mappingText = if (type == PortForwardType.DYNAMIC) {
+                                        "SOCKS5 ${rule.bindHost}:${rule.bindPort} via ${parentHost?.label ?: "Host"}"
+                                    } else {
+                                        "${rule.bindHost}:${rule.bindPort} → ${rule.targetHost}:${rule.targetPort} via ${parentHost?.label ?: "Host"}"
+                                    }
+                                    Text(
+                                        mappingText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StatusPillBadge(
+                                    label = if (isActive) "ACTIVE" else "OFF",
+                                    containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Switch(
+                                        checked = isActive,
+                                        onCheckedChange = { viewModel.toggleTunnel(rule) }
+                                    )
+                                    IconButton(onClick = { editingRule = rule }) {
+                                        Icon(Icons.Filled.Edit, contentDescription = "Edit ${rule.label}", modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(onClick = { pendingDeleteRule = rule }) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = "Delete ${rule.label}",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showWizard || editingRule != null) {
+        PortForwardWizardDialog(
+            initial = editingRule,
+            hosts = sshHosts,
+            onDismiss = { showWizard = false; editingRule = null },
+            onSave = { rule ->
+                viewModel.savePortForward(rule)
+                showWizard = false
+                editingRule = null
+            }
+        )
+    }
+
+    pendingDeleteRule?.let { rule ->
+        ConfirmDestructiveDialog(
+            title = "Delete Tunnel?",
+            message = "Stop and delete '${rule.label}'?",
+            confirmLabel = "Delete Tunnel",
+            onConfirm = { viewModel.deletePortForward(rule) },
+            onDismiss = { pendingDeleteRule = null }
+        )
+    }
+}
+
+@Composable
+private fun PortForwardWizardDialog(
+    initial: PortForwardEntity?,
+    hosts: List<HostEntity>,
+    onDismiss: () -> Unit,
+    onSave: (PortForwardEntity) -> Unit
+) {
+    var step by remember { mutableIntStateOf(if (initial == null) 1 else 3) }
+    var type by remember {
+        mutableStateOf(
+            runCatching { PortForwardType.valueOf(initial?.type ?: "LOCAL") }
+                .getOrDefault(PortForwardType.LOCAL)
+        )
+    }
+    var selectedHostId by remember { mutableStateOf(initial?.hostId ?: hosts.firstOrNull()?.id) }
+    var label by remember { mutableStateOf(initial?.label ?: "") }
+    var bindHost by remember { mutableStateOf(initial?.bindHost ?: "127.0.0.1") }
+    var bindPort by remember { mutableStateOf((initial?.bindPort ?: 8080).toString()) }
+    var targetHost by remember { mutableStateOf(initial?.targetHost ?: "127.0.0.1") }
+    var targetPort by remember { mutableStateOf((initial?.targetPort ?: 80).toString()) }
+
+    val parsedBindPort = bindPort.toIntOrNull()
+    val bindPortValid = parsedBindPort != null && parsedBindPort in 1..65535
+    val parsedTargetPort = targetPort.toIntOrNull()
+    val targetPortValid = type == PortForwardType.DYNAMIC || (parsedTargetPort != null && parsedTargetPort in 1..65535)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (initial == null) "Port Forwarding Wizard ($step/3)" else "Edit Tunnel Rule",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                if (initial == null) {
+                    LinearProgressIndicator(
+                        progress = { step / 3f },
+                        modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (step) {
+                    1 -> {
+                        Text(
+                            "Step 1: Choose Tunnel Direction",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        PortForwardType.entries.forEach { pt ->
+                            Card(
+                                onClick = { type = pt },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (type == pt) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainer
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (type == pt) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outlineVariant
+                                )
+                            ) {
+                                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                    Text(
+                                        "${pt.label} (${pt.flag})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (type == pt) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    val desc = when (pt) {
+                                        PortForwardType.LOCAL -> "Forward a local Android port to a service behind the SSH server."
+                                        PortForwardType.REMOTE -> "Expose a local port on the remote SSH server."
+                                        PortForwardType.DYNAMIC -> "Start a local SOCKS5 proxy routed through the SSH server."
+                                    }
+                                    Text(
+                                        desc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (type == pt) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    2 -> {
+                        Text(
+                            "Step 2: Select Parent SSH Host",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (hosts.isEmpty()) {
+                            Text(
+                                "Create an SSH host in Hosts first.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        } else {
+                            NullableDropdownPicker(
+                                label = "SSH Host",
+                                selectedLabel = hosts.firstOrNull { it.id == selectedHostId }?.label ?: "Select host",
+                                items = hosts.map { it.id to "${it.label} (${it.address})" },
+                                noneLabel = "None",
+                                onSelect = { selectedHostId = it }
+                            )
+                        }
+                    }
+                    else -> {
+                        Text(
+                            "Port Mapping",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        OutlinedTextField(
+                            value = label,
+                            onValueChange = { label = it },
+                            label = { Text("Tunnel Label (e.g. Postgres Prod)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = bindHost,
+                                onValueChange = { bindHost = it },
+                                label = { Text("Bind Address") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.5f)
+                            )
+                            OutlinedTextField(
+                                value = bindPort,
+                                onValueChange = { bindPort = it.filter(Char::isDigit).take(5) },
+                                label = { Text("Port") },
+                                isError = bindPort.isNotEmpty() && !bindPortValid,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (type != PortForwardType.DYNAMIC) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = targetHost,
+                                    onValueChange = { targetHost = it },
+                                    label = { Text("Target Host") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1.5f)
+                                )
+                                OutlinedTextField(
+                                    value = targetPort,
+                                    onValueChange = { targetPort = it.filter(Char::isDigit).take(5) },
+                                    label = { Text("Port") },
+                                    isError = targetPort.isNotEmpty() && !targetPortValid,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (step < 3) {
+                Button(
+                    onClick = { step++ },
+                    enabled = step != 2 || selectedHostId != null
+                ) {
+                    Text("Next")
+                }
+            } else {
+                Button(
+                    onClick = {
+                        val hId = selectedHostId ?: return@Button
+                        val bPort = parsedBindPort ?: 8080
+                        val tPort = parsedTargetPort ?: 80
+                        onSave(
+                            (initial ?: PortForwardEntity(
+                                label = "",
+                                type = type.name,
+                                bindHost = "127.0.0.1",
+                                bindPort = bPort,
+                                targetHost = "127.0.0.1",
+                                targetPort = tPort,
+                                hostId = hId
+                            )).copy(
+                                label = label.trim().ifBlank { "${type.label} :$bPort" },
+                                type = type.name,
+                                bindHost = bindHost.trim().ifBlank { "127.0.0.1" },
+                                bindPort = bPort,
+                                targetHost = targetHost.trim().ifBlank { "127.0.0.1" },
+                                targetPort = tPort,
+                                hostId = hId
+                            )
+                        )
+                    },
+                    enabled = selectedHostId != null && bindPortValid && targetPortValid
+                ) {
+                    Text(if (initial == null) "Create Tunnel" else "Save Changes")
+                }
+            }
+        },
+        dismissButton = {
+            if (step > 1 && initial == null) {
+                TextButton(onClick = { step-- }) { Text("Back") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
+    )
+}
+
+@Composable
+fun SnippetsSection(
+    snippets: List<SnippetEntity>,
+    activeTabs: List<TerminalTabState>,
+    searchQuery: String,
+    viewModel: TermiVaultViewModel,
+    onNavigateToTerminal: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    var editingSnippet by remember { mutableStateOf<SnippetEntity?>(null) }
+    var showNewDialog by remember { mutableStateOf(false) }
+    var broadcastSnippet by remember { mutableStateOf<SnippetEntity?>(null) }
+    var pendingDeleteSnippet by remember { mutableStateOf<SnippetEntity?>(null) }
+
+    val filtered = remember(snippets, searchQuery) {
+        if (searchQuery.isBlank()) snippets
+        else snippets.filter {
+            it.title.contains(searchQuery, ignoreCase = true) ||
+                it.command.contains(searchQuery, ignoreCase = true) ||
+                it.packageTag.contains(searchQuery, ignoreCase = true)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${snippets.size} saved snippet(s)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(
+                onClick = { showNewDialog = true },
+                shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier.testTag("btn_new_snippet")
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("New Snippet", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            EmptyOrFilteredState(
+                icon = if (searchQuery.isNotBlank()) Icons.Filled.SearchOff else Icons.Filled.Code,
+                title = if (searchQuery.isNotBlank()) "No matching snippets" else "No Snippets Yet",
+                subtitle = if (searchQuery.isNotBlank()) "Try a different keyword or clear the search filter."
+                else "Save reusable shell commands or scripts and execute or broadcast them across servers in one tap.",
+                actionLabel = if (searchQuery.isNotBlank()) "Clear Search" else "Create Snippet",
+                onAction = {
+                    if (searchQuery.isNotBlank()) viewModel.updateSearchQuery("")
+                    else showNewDialog = true
+                }
+            )
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 128.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(filtered, key = { it.id }) { snip ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp)
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        snip.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        snip.packageTag,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Row {
+                                    IconButton(onClick = {
+                                        clipboard.setText(AnnotatedString(snip.command))
+                                        viewModel.postMessage("Snippet command copied")
+                                    }) {
+                                        Icon(
+                                            Icons.Filled.ContentCopy,
+                                            contentDescription = "Copy ${snip.title}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    if (activeTabs.isNotEmpty()) {
+                                        IconButton(onClick = { broadcastSnippet = snip }) {
+                                            Icon(
+                                                Icons.Filled.Send,
+                                                contentDescription = "Broadcast ${snip.title} to sessions",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = { editingSnippet = snip }) {
+                                        Icon(Icons.Filled.Edit, contentDescription = "Edit ${snip.title}", modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(onClick = { pendingDeleteSnippet = snip }) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = "Delete ${snip.title}",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                shape = MaterialTheme.shapes.small
+                            ) {
+                                Text(
+                                    snip.command,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewDialog || editingSnippet != null) {
+        SnippetEditorDialog(
+            initial = editingSnippet,
+            onDismiss = { showNewDialog = false; editingSnippet = null },
+            onSave = {
+                viewModel.saveSnippet(it)
+                showNewDialog = false
+                editingSnippet = null
+            }
+        )
+    }
+
+    broadcastSnippet?.let { snip ->
+        BroadcastSnippetDialog(
+            snippet = snip,
+            tabs = activeTabs,
+            onDismiss = { broadcastSnippet = null },
+            onExecute = { tabIds ->
+                val payload = if (snip.runImmediately) "${snip.command.trimEnd()}\r" else snip.command
+                viewModel.sessionManager.broadcastToTerminals(tabIds, payload)
+                broadcastSnippet = null
+                onNavigateToTerminal()
+            }
+        )
+    }
+
+    pendingDeleteSnippet?.let { snip ->
+        ConfirmDestructiveDialog(
+            title = "Delete Snippet?",
+            message = "Delete '${snip.title}' permanently?",
+            onConfirm = { viewModel.deleteSnippet(snip) },
+            onDismiss = { pendingDeleteSnippet = null }
+        )
+    }
+}
+
+@Composable
+private fun SnippetEditorDialog(
+    initial: SnippetEntity?,
+    onDismiss: () -> Unit,
+    onSave: (SnippetEntity) -> Unit
+) {
+    var title by remember { mutableStateOf(initial?.title ?: "") }
+    var packageTag by remember { mutableStateOf(initial?.packageTag ?: "General") }
+    var command by remember { mutableStateOf(initial?.command ?: "") }
+    var runImmediately by remember { mutableStateOf(initial?.runImmediately ?: true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = {
+            Text(
+                if (initial == null) "New Snippet" else "Edit Snippet",
+                style = MaterialTheme.typography.headlineSmall
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Title *") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = packageTag,
+                    onValueChange = { packageTag = it },
+                    label = { Text("Package / Tag") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = command,
+                    onValueChange = { command = it },
+                    label = { Text("Command / Script *") },
+                    textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 12.sp),
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = runImmediately, onCheckedChange = { runImmediately = it })
+                    Text("Send Enter immediately on tap", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        (initial ?: SnippetEntity(title = "", command = "")).copy(
+                            title = title.trim(),
+                            packageTag = packageTag.trim().ifBlank { "General" },
+                            command = command,
+                            runImmediately = runImmediately
+                        )
+                    )
+                },
+                enabled = title.isNotBlank() && command.isNotBlank()
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun BroadcastSnippetDialog(
+    snippet: SnippetEntity,
+    tabs: List<TerminalTabState>,
+    onDismiss: () -> Unit,
+    onExecute: (List<String>) -> Unit
+) {
+    var selectedIds by remember(tabs) { mutableStateOf(tabs.map { it.id }.toSet()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Run / Broadcast Snippet", style = MaterialTheme.typography.headlineSmall) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Select target active sessions for '${snippet.title}':",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                tabs.forEach { tab ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Checkbox(
+                            checked = tab.id in selectedIds,
+                            onCheckedChange = { checked ->
+                                selectedIds = if (checked) selectedIds + tab.id else selectedIds - tab.id
+                            }
+                        )
+                        Column {
+                            Text(tab.title, style = MaterialTheme.typography.titleMedium)
+                            Text(tab.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onExecute(selectedIds.toList()) },
+                enabled = selectedIds.isNotEmpty()
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Run (${selectedIds.size})")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun KnownHostsSection(
+    knownHosts: List<KnownHostEntity>,
+    viewModel: TermiVaultViewModel
+) {
+    val df = remember { SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault()) }
+    var confirmClearAll by remember { mutableStateOf(false) }
+    var pendingRevoke by remember { mutableStateOf<KnownHostEntity?>(null) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${knownHosts.size} trusted server key(s)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (knownHosts.isNotEmpty()) {
+                TextButton(onClick = { confirmClearAll = true }) {
+                    Text("Clear All", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        if (knownHosts.isEmpty()) {
+            EmptyOrFilteredState(
+                icon = Icons.Filled.Fingerprint,
+                title = "No Known Hosts",
+                subtitle = "Server SSH host keys you trust on first connection (TOFU) appear here for verification."
+            )
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 128.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(knownHosts, key = { it.id }) { kh ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${kh.hostAddress}:${kh.port}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    "${kh.keyType} • Trusted ${df.format(Date(kh.trustedAt))}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    kh.fingerprintSha256,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            IconButton(onClick = { pendingRevoke = kh }) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "Revoke ${kh.hostAddress}",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmClearAll) {
+        ConfirmDestructiveDialog(
+            title = "Clear All Known Hosts?",
+            message = "You will be prompted to verify server fingerprints again on your next SSH connection.",
+            confirmLabel = "Clear All",
+            onConfirm = { viewModel.clearKnownHosts() },
+            onDismiss = { confirmClearAll = false }
+        )
+    }
+
+    pendingRevoke?.let { kh ->
+        ConfirmDestructiveDialog(
+            title = "Revoke Host Key?",
+            message = "Remove the trusted fingerprint for ${kh.hostAddress}:${kh.port}?",
+            confirmLabel = "Revoke",
+            onConfirm = { viewModel.deleteKnownHost(kh) },
+            onDismiss = { pendingRevoke = null }
+        )
+    }
+}
+
+@Composable
+fun SessionLogsSection(
+    logs: List<SessionLogEntity>,
+    searchQuery: String,
+    viewModel: TermiVaultViewModel
+) {
+    val df = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+    val clipboard = LocalClipboardManager.current
+    val extras = TermiVaultThemeExtras
+    var viewedLog by remember { mutableStateOf<SessionLogEntity?>(null) }
+    var confirmClearLogs by remember { mutableStateOf(false) }
+    var pendingDeleteLog by remember { mutableStateOf<SessionLogEntity?>(null) }
+
+    val filtered = remember(logs, searchQuery) {
+        if (searchQuery.isBlank()) logs
+        else logs.filter {
+            it.hostLabel.contains(searchQuery, ignoreCase = true) ||
+                it.transcript.contains(searchQuery, ignoreCase = true) ||
+                it.note.contains(searchQuery, ignoreCase = true)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${logs.size} recorded log(s)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (logs.isNotEmpty()) {
+                TextButton(onClick = { confirmClearLogs = true }) {
+                    Text("Clear Logs", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        if (filtered.isEmpty()) {
+            EmptyOrFilteredState(
+                icon = if (searchQuery.isNotBlank()) Icons.Filled.SearchOff else Icons.Filled.Description,
+                title = if (searchQuery.isNotBlank()) "No matching logs" else "No Session Logs",
+                subtitle = if (searchQuery.isNotBlank()) "Try a different keyword or clear your search filter."
+                else "Terminal sessions with log recording enabled save transcripts here when closed.",
+                actionLabel = if (searchQuery.isNotBlank()) "Clear Search" else null,
+                onAction = if (searchQuery.isNotBlank()) ({ viewModel.updateSearchQuery("") }) else null
+            )
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 128.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(filtered, key = { it.id }) { log ->
+                    Card(
+                        onClick = { viewedLog = log },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(log.hostLabel, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "${log.protocol} • ${df.format(Date(log.startedAt))}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (log.note.isNotBlank()) {
+                                    Text(
+                                        log.note,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            IconButton(onClick = {
+                                viewModel.updateSessionLog(log.copy(isBookmarked = !log.isBookmarked))
+                            }) {
+                                Icon(
+                                    imageVector = if (log.isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                                    contentDescription = if (log.isBookmarked) "Remove bookmark" else "Bookmark log",
+                                    tint = if (log.isBookmarked) extras.statusLocal else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { pendingDeleteLog = log }) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "Delete log for ${log.hostLabel}",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    viewedLog?.let { log ->
+        var note by remember(log.id) { mutableStateOf(log.note) }
+        AlertDialog(
+            onDismissRequest = { viewedLog = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("${log.hostLabel} Log", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = { Text("Session Note") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().height(240.dp)
+                    ) {
+                        Text(
+                            text = log.transcript.ifBlank { "(Empty transcript)" },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.verticalScroll(rememberScrollState()).padding(10.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.updateSessionLog(log.copy(note = note))
+                        viewedLog = null
+                    }
+                ) {
+                    Text("Save Note")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(log.transcript))
+                    viewModel.postMessage("Log copied to clipboard")
+                }) {
+                    Text("Copy Log")
+                }
+            }
+        )
+    }
+
+    if (confirmClearLogs) {
+        ConfirmDestructiveDialog(
+            title = "Clear All Logs?",
+            message = "Delete all recorded session transcripts permanently?",
+            confirmLabel = "Clear All",
+            onConfirm = { viewModel.clearSessionLogs() },
+            onDismiss = { confirmClearLogs = false }
+        )
+    }
+
+    pendingDeleteLog?.let { log ->
+        ConfirmDestructiveDialog(
+            title = "Delete Session Log?",
+            message = "Delete the recorded transcript for '${log.hostLabel}'?",
+            onConfirm = { viewModel.deleteSessionLog(log) },
+            onDismiss = { pendingDeleteLog = null }
+        )
+    }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="termivault_canvas">#FF10141F</color>
+    <color name="termivault_splash_bg">#FF10141F</color>
+    <color name="termivault_emerald">#FF26D07C</color>
+</resources>

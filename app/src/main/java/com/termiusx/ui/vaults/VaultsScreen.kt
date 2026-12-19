@@ -1,0 +1,1277 @@
+package com.termiusx.ui.vaults
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.termiusx.data.local.ConnectionProtocol
+import com.termiusx.data.local.HostEntity
+import com.termiusx.data.local.HostGroupEntity
+import com.termiusx.terminal.SessionStatus
+import com.termiusx.ui.TermiVaultViewModel
+import com.termiusx.ui.VaultCategory
+import com.termiusx.ui.components.ConfirmDestructiveDialog
+import com.termiusx.ui.components.EmptyOrFilteredState
+import com.termiusx.ui.components.ExpressiveIconMedallion
+import com.termiusx.ui.components.SectionHeading
+import com.termiusx.ui.components.StatusPillBadge
+import com.termiusx.ui.components.expressiveCookieShape
+import com.termiusx.ui.components.expressiveGroupShape
+import com.termiusx.ui.theme.HostIconStyle
+import com.termiusx.ui.theme.JetBrainsMonoFamily
+import com.termiusx.ui.theme.TermiVaultThemeExtras
+import com.termiusx.ui.theme.rememberReducedMotion
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VaultsScreen(
+    viewModel: TermiVaultViewModel,
+    isExpandedScreen: Boolean,
+    onOpenDrawer: () -> Unit,
+    onOpenTerminalWorkspace: () -> Unit,
+    onOpenSftpWorkspace: () -> Unit
+) {
+    val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val selectedTag by viewModel.selectedTagFilter.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val hosts by viewModel.hosts.collectAsStateWithLifecycle()
+    val groups by viewModel.groups.collectAsStateWithLifecycle()
+    val keychain by viewModel.keychain.collectAsStateWithLifecycle()
+    val snippets by viewModel.snippets.collectAsStateWithLifecycle()
+    val portForwards by viewModel.portForwards.collectAsStateWithLifecycle()
+    val knownHosts by viewModel.knownHosts.collectAsStateWithLifecycle()
+    val sessionLogs by viewModel.sessionLogs.collectAsStateWithLifecycle()
+    val activeTerminalTabs by viewModel.sessionManager.terminalTabs.collectAsStateWithLifecycle()
+    val activeTunnels by viewModel.sessionManager.activeTunnels.collectAsStateWithLifecycle()
+    val reducedMotion = rememberReducedMotion()
+    val extras = TermiVaultThemeExtras
+
+    var showSearchBar by rememberSaveable { mutableStateOf(false) }
+    var fabMenuExpanded by remember { mutableStateOf(false) }
+    var editingHost by remember { mutableStateOf<HostEntity?>(null) }
+    var showNewHostSheet by remember { mutableStateOf(false) }
+    var editingGroup by remember { mutableStateOf<HostGroupEntity?>(null) }
+    var showNewGroupDialog by remember { mutableStateOf(false) }
+    var showQuickConnect by remember { mutableStateOf(false) }
+    var inspectedHost by remember { mutableStateOf<HostEntity?>(null) }
+    var pendingDeleteHost by remember { mutableStateOf<HostEntity?>(null) }
+    var pendingDeleteGroup by remember { mutableStateOf<HostGroupEntity?>(null) }
+
+    // Intercept system Back to dismiss transient overlays or return from sub-tools to Hosts
+    BackHandler(enabled = fabMenuExpanded || showSearchBar || selectedCategory != VaultCategory.HOSTS) {
+        when {
+            fabMenuExpanded -> fabMenuExpanded = false
+            showSearchBar -> {
+                showSearchBar = false
+                viewModel.updateSearchQuery("")
+            }
+            selectedCategory != VaultCategory.HOSTS -> {
+                viewModel.selectCategory(VaultCategory.HOSTS)
+            }
+        }
+    }
+
+    val fabRotation by animateFloatAsState(
+        targetValue = if (fabMenuExpanded) 45f else 0f,
+        animationSpec = if (reducedMotion) tween(0) else spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "fab_rotation"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Clean single-row header — no noisy badges or stacked strips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (selectedCategory == VaultCategory.HOSTS) {
+                    IconButton(
+                        onClick = onOpenDrawer,
+                        modifier = Modifier.testTag("btn_open_drawer")
+                    ) {
+                        Icon(
+                            Icons.Filled.Menu,
+                            contentDescription = "Open navigation menu",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = { viewModel.selectCategory(VaultCategory.HOSTS) },
+                        modifier = Modifier.testTag("btn_back_hosts")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to Hosts",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+
+                Text(
+                    text = selectedCategory.label,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                IconButton(
+                    onClick = {
+                        showSearchBar = !showSearchBar
+                        if (!showSearchBar) viewModel.updateSearchQuery("")
+                    },
+                    modifier = Modifier.testTag("btn_toggle_search")
+                ) {
+                    Icon(
+                        imageVector = if (showSearchBar) Icons.Filled.Close else Icons.Filled.Search,
+                        contentDescription = if (showSearchBar) "Close search" else "Search",
+                        tint = if (showSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (selectedCategory == VaultCategory.HOSTS) {
+                    IconButton(
+                        onClick = { viewModel.setHostsGridView(!prefs.hostsGridView) },
+                        modifier = Modifier.testTag("btn_toggle_grid_list")
+                    ) {
+                        Icon(
+                            imageVector = if (prefs.hostsGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
+                            contentDescription = if (prefs.hostsGridView) "Switch to list view" else "Switch to grid view",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Search Bar when toggled
+            AnimatedVisibility(
+                visible = showSearchBar,
+                enter = if (reducedMotion) fadeIn(tween(0)) else expandVertically() + fadeIn(),
+                exit = if (reducedMotion) fadeOut(tween(0)) else shrinkVertically() + fadeOut()
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .height(50.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 18.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { viewModel.updateSearchQuery(it) },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 15.sp,
+                                fontFamily = MaterialTheme.typography.bodyLarge.fontFamily
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("vault_search_input"),
+                            decorationBox = { inner ->
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        "Search ${selectedCategory.label.lowercase()}…",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                inner()
+                            }
+                        )
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section Content
+            when (selectedCategory) {
+                VaultCategory.HOSTS -> {
+                    HostsSection(
+                        hosts = hosts,
+                        groups = groups,
+                        searchQuery = searchQuery,
+                        selectedTag = selectedTag,
+                        gridView = prefs.hostsGridView,
+                        isExpandedScreen = isExpandedScreen,
+                        inspectedHost = inspectedHost,
+                        onClearFilters = {
+                            viewModel.updateSearchQuery("")
+                            if (selectedTag != null) viewModel.selectTagFilter(selectedTag)
+                        },
+                        onToggleGroup = { viewModel.toggleGroupExpanded(it) },
+                        onEditGroup = { editingGroup = it },
+                        onConnectHost = { host ->
+                            viewModel.connectHost(host)
+                            onOpenTerminalWorkspace()
+                        },
+                        onOpenSftp = { host ->
+                            viewModel.openSftpForHost(host)
+                            onOpenSftpWorkspace()
+                        },
+                        onEditHost = { editingHost = it },
+                        onDuplicateHost = { viewModel.duplicateHost(it) },
+                        onDeleteHost = { pendingDeleteHost = it },
+                        onInspectHost = { inspectedHost = it },
+                        onNewHost = { showNewHostSheet = true }
+                    )
+                }
+                VaultCategory.KEYCHAIN -> KeychainSection(keychain, searchQuery, viewModel)
+                VaultCategory.PORT_FORWARDING -> PortForwardingSection(portForwards, hosts, activeTunnels, viewModel)
+                VaultCategory.SNIPPETS -> SnippetsSection(snippets, activeTerminalTabs, searchQuery, viewModel, onOpenTerminalWorkspace)
+                VaultCategory.KNOWN_HOSTS -> KnownHostsSection(knownHosts, viewModel)
+                VaultCategory.LOGS -> SessionLogsSection(sessionLogs, searchQuery, viewModel)
+            }
+        }
+
+        // Scrim when Expressive FAB Menu is open
+        AnimatedVisibility(
+            visible = fabMenuExpanded && selectedCategory == VaultCategory.HOSTS,
+            enter = fadeIn(tween(if (reducedMotion) 0 else 160)),
+            exit = fadeOut(tween(if (reducedMotion) 0 else 140))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { fabMenuExpanded = false }
+            )
+        }
+
+        // Signature Material 3 Expressive Expanding FAB Menu (floats above pill dock)
+        if (selectedCategory == VaultCategory.HOSTS) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 18.dp, bottom = if (isExpandedScreen) 24.dp else 98.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AnimatedVisibility(
+                    visible = fabMenuExpanded,
+                    enter = if (reducedMotion) fadeIn() else fadeIn() + scaleIn(initialScale = 0.85f),
+                    exit = if (reducedMotion) fadeOut() else fadeOut() + scaleOut(targetScale = 0.85f)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FabMenuPill(
+                            icon = Icons.Filled.Terminal,
+                            label = "Local Terminal",
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                        ) {
+                            fabMenuExpanded = false
+                            viewModel.launchLocalShell()
+                            onOpenTerminalWorkspace()
+                        }
+                        FabMenuPill(
+                            icon = Icons.Filled.Bolt,
+                            label = "Quick Connect",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ) {
+                            fabMenuExpanded = false
+                            showQuickConnect = true
+                        }
+                        FabMenuPill(
+                            icon = Icons.Filled.CreateNewFolder,
+                            label = "New Group",
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ) {
+                            fabMenuExpanded = false
+                            showNewGroupDialog = true
+                        }
+                        FabMenuPill(
+                            icon = Icons.Filled.Dns,
+                            label = "New Host",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ) {
+                            fabMenuExpanded = false
+                            showNewHostSheet = true
+                        }
+                    }
+                }
+
+                Surface(
+                    onClick = { fabMenuExpanded = !fabMenuExpanded },
+                    color = if (fabMenuExpanded) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primary,
+                    contentColor = if (fabMenuExpanded) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
+                    shape = if (fabMenuExpanded) CircleShape else RoundedCornerShape(22.dp),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .size(62.dp)
+                        .testTag("fab_termius_add")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = if (fabMenuExpanded) "Close create menu" else "Create host or group",
+                            modifier = Modifier
+                                .size(28.dp)
+                                .rotate(fabRotation)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewHostSheet || editingHost != null) {
+        HostEditorSheet(
+            initialHost = editingHost,
+            groups = groups,
+            hosts = hosts,
+            keychain = keychain,
+            snippets = snippets,
+            onDismiss = { showNewHostSheet = false; editingHost = null },
+            onSave = { host, rawPass, rawProxyPass ->
+                viewModel.saveHost(host, rawPass, rawProxyPass)
+                if (inspectedHost?.id == host.id) inspectedHost = host
+            },
+            onDelete = { target -> pendingDeleteHost = target }
+        )
+    }
+
+    if (showNewGroupDialog || editingGroup != null) {
+        GroupEditorDialog(
+            initialGroup = editingGroup,
+            keychain = keychain,
+            hosts = hosts,
+            snippets = snippets,
+            onDismiss = { showNewGroupDialog = false; editingGroup = null },
+            onSave = { viewModel.saveGroup(it) },
+            onDelete = { target -> pendingDeleteGroup = target }
+        )
+    }
+
+    if (showQuickConnect) {
+        QuickConnectDialog(
+            keychain = keychain,
+            onDismiss = { showQuickConnect = false },
+            onConnect = { target, protocol, pass, keyId, save, lbl ->
+                viewModel.quickConnect(target, protocol, pass, keyId, save, lbl)
+                onOpenTerminalWorkspace()
+            }
+        )
+    }
+
+    pendingDeleteHost?.let { host ->
+        ConfirmDestructiveDialog(
+            title = "Delete Host?",
+            message = "Remove '${host.label.ifBlank { host.address }}' from TermiusX? This cannot be undone.",
+            confirmLabel = "Delete Host",
+            onConfirm = {
+                viewModel.deleteHost(host)
+                if (inspectedHost?.id == host.id) inspectedHost = null
+            },
+            onDismiss = { pendingDeleteHost = null }
+        )
+    }
+
+    pendingDeleteGroup?.let { group ->
+        ConfirmDestructiveDialog(
+            title = "Delete Group?",
+            message = "Remove '${group.name}'? Hosts inside it will be kept and moved to ungrouped Hosts.",
+            confirmLabel = "Delete Group",
+            onConfirm = { viewModel.deleteGroup(group) },
+            onDismiss = { pendingDeleteGroup = null }
+        )
+    }
+}
+
+@Composable
+private fun FabMenuPill(
+    icon: ImageVector,
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        color = containerColor,
+        contentColor = contentColor,
+        shape = CircleShape,
+        shadowElevation = 4.dp,
+        modifier = Modifier.height(50.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun HostsSection(
+    hosts: List<HostEntity>,
+    groups: List<HostGroupEntity>,
+    searchQuery: String,
+    selectedTag: String?,
+    gridView: Boolean,
+    isExpandedScreen: Boolean,
+    inspectedHost: HostEntity?,
+    onClearFilters: () -> Unit,
+    onToggleGroup: (HostGroupEntity) -> Unit,
+    onEditGroup: (HostGroupEntity) -> Unit,
+    onConnectHost: (HostEntity) -> Unit,
+    onOpenSftp: (HostEntity) -> Unit,
+    onEditHost: (HostEntity) -> Unit,
+    onDuplicateHost: (HostEntity) -> Unit,
+    onDeleteHost: (HostEntity) -> Unit,
+    onInspectHost: (HostEntity) -> Unit,
+    onNewHost: () -> Unit
+) {
+    val filteredHosts = remember(hosts, searchQuery, selectedTag) {
+        hosts.filter { h ->
+            val matchesQuery = searchQuery.isBlank() ||
+                h.label.contains(searchQuery, ignoreCase = true) ||
+                h.address.contains(searchQuery, ignoreCase = true) ||
+                h.username.contains(searchQuery, ignoreCase = true) ||
+                h.tags.contains(searchQuery, ignoreCase = true)
+            val matchesTag = selectedTag == null || h.tags.split(",").map { it.trim() }.contains(selectedTag)
+            matchesQuery && matchesTag
+        }
+    }
+
+    val ungroupedHosts = remember(filteredHosts, groups) {
+        val groupIds = groups.map { it.id }.toSet()
+        filteredHosts.filter { it.groupId == null || it.groupId !in groupIds }
+    }
+
+    val hasActiveFilter = searchQuery.isNotBlank() || selectedTag != null
+
+    Row(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 6.dp,
+                bottom = if (isExpandedScreen) 104.dp else 176.dp
+            ),
+            verticalArrangement = Arrangement.Top
+        ) {
+            // Filter no-results state
+            if (hasActiveFilter && filteredHosts.isEmpty()) {
+                item(key = "hosts_no_matches") {
+                    Box(modifier = Modifier.padding(top = 12.dp)) {
+                        EmptyOrFilteredState(
+                            icon = Icons.Filled.SearchOff,
+                            title = "No matching hosts",
+                            subtitle = "Try a different hostname, label, or clear your active filter.",
+                            actionLabel = "Clear Filters",
+                            onAction = onClearFilters
+                        )
+                    }
+                }
+            } else {
+                // Groups rendered as Android 16 Expressive Segmented Containers
+                if (groups.isNotEmpty()) {
+                    val visibleGroups = groups.filter { g ->
+                        !hasActiveFilter || filteredHosts.any { it.groupId == g.id } || g.name.contains(searchQuery, true)
+                    }
+                    if (visibleGroups.isNotEmpty()) {
+                        item(key = "header_groups") {
+                            SectionHeading(
+                                title = "Groups",
+                                modifier = Modifier.padding(top = 6.dp, bottom = 8.dp)
+                            )
+                        }
+                        visibleGroups.forEachIndexed { groupIdx, group ->
+                            val children = filteredHosts.filter { it.groupId == group.id }
+                            item(key = "group_hdr_${group.id}") {
+                                Box(modifier = Modifier.padding(top = if (groupIdx == 0) 0.dp else 12.dp)) {
+                                    GroupHeaderTile(
+                                        group = group,
+                                        hostCount = children.size,
+                                        hasVisibleChildren = group.isExpanded && children.isNotEmpty(),
+                                        onToggle = { onToggleGroup(group) },
+                                        onEdit = { onEditGroup(group) }
+                                    )
+                                }
+                            }
+                            if (group.isExpanded && children.isNotEmpty()) {
+                                if (gridView) {
+                                    val chunked = children.chunked(2)
+                                    itemsIndexed(chunked, key = { idx, _ -> "grp_${group.id}_grid_$idx" }) { _, pair ->
+                                        Box(modifier = Modifier.padding(top = 10.dp)) {
+                                            HostGridRow(
+                                                pair = pair,
+                                                isExpandedScreen = isExpandedScreen,
+                                                inspectedHost = inspectedHost,
+                                                onTap = { if (isExpandedScreen) onInspectHost(it) else onConnectHost(it) },
+                                                onConnect = onConnectHost,
+                                                onSftp = onOpenSftp,
+                                                onEdit = onEditHost,
+                                                onDuplicate = onDuplicateHost,
+                                                onDelete = onDeleteHost
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    itemsIndexed(children, key = { _, h -> "grp_${group.id}_host_${h.id}" }) { idx, host ->
+                                        Box(modifier = Modifier.padding(top = 3.dp)) {
+                                            HostSegmentedRow(
+                                                host = host,
+                                                index = idx + 1,
+                                                count = children.size + 1,
+                                                isSelected = isExpandedScreen && inspectedHost?.id == host.id,
+                                                onTap = { if (isExpandedScreen) onInspectHost(host) else onConnectHost(host) },
+                                                onConnect = { onConnectHost(host) },
+                                                onSftp = { onOpenSftp(host) },
+                                                onEdit = { onEditHost(host) },
+                                                onDuplicate = { onDuplicateHost(host) },
+                                                onDelete = { onDeleteHost(host) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Ungrouped Hosts
+                item(key = "header_hosts") {
+                    SectionHeading(
+                        title = "Saved Hosts",
+                        modifier = Modifier.padding(top = 18.dp, bottom = 8.dp),
+                        trailing = if (hosts.isEmpty()) {
+                            {
+                                TextButton(onClick = onNewHost, shape = CircleShape) {
+                                    Text("+ Add Host")
+                                }
+                            }
+                        } else null
+                    )
+                }
+
+                if (ungroupedHosts.isEmpty() && groups.isEmpty()) {
+                    item(key = "hosts_empty_card") {
+                        Surface(
+                            onClick = onNewHost,
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(28.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 28.dp, vertical = 36.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(84.dp)
+                                        .clip(expressiveCookieShape(8, 0.08f))
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Dns,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+                                Spacer(Modifier.height(18.dp))
+                                Text(
+                                    text = "Add your first server",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "Configure SSH, Jump Hosts, Keychain identities, or SFTP. Every secret stays encrypted on your device.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.height(20.dp))
+                                Button(
+                                    onClick = onNewHost,
+                                    shape = CircleShape,
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Create SSH Host")
+                                }
+                            }
+                        }
+                    }
+                } else if (gridView) {
+                    val chunked = ungroupedHosts.chunked(2)
+                    itemsIndexed(chunked, key = { idx, _ -> "host_grid_row_$idx" }) { idx, pair ->
+                        Box(modifier = Modifier.padding(top = if (idx == 0) 0.dp else 10.dp)) {
+                            HostGridRow(
+                                pair = pair,
+                                isExpandedScreen = isExpandedScreen,
+                                inspectedHost = inspectedHost,
+                                onTap = { if (isExpandedScreen) onInspectHost(it) else onConnectHost(it) },
+                                onConnect = onConnectHost,
+                                onSftp = onOpenSftp,
+                                onEdit = onEditHost,
+                                onDuplicate = onDuplicateHost,
+                                onDelete = onDeleteHost
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(ungroupedHosts, key = { _, h -> "host_${h.id}" }) { idx, host ->
+                        Box(modifier = Modifier.padding(top = if (idx == 0) 0.dp else 3.dp)) {
+                            HostSegmentedRow(
+                                host = host,
+                                index = idx,
+                                count = ungroupedHosts.size,
+                                isSelected = isExpandedScreen && inspectedHost?.id == host.id,
+                                onTap = { if (isExpandedScreen) onInspectHost(host) else onConnectHost(host) },
+                                onConnect = { onConnectHost(host) },
+                                onSftp = { onOpenSftp(host) },
+                                onEdit = { onEditHost(host) },
+                                onDuplicate = { onDuplicateHost(host) },
+                                onDelete = { onDeleteHost(host) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tablet / Foldable Supporting Pane (borderless tonal container)
+        if (isExpandedScreen) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp),
+                modifier = Modifier
+                    .width(340.dp)
+                    .fillMaxHeight()
+                    .padding(top = 8.dp, bottom = 12.dp, end = 12.dp)
+            ) {
+                val target = inspectedHost ?: filteredHosts.firstOrNull()
+                if (target == null) {
+                    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            "Select a host to inspect details",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    val protocol = runCatching { ConnectionProtocol.valueOf(target.protocol) }.getOrDefault(ConnectionProtocol.SSH)
+                    val badge = HostIconStyle.fromId(if (protocol == ConnectionProtocol.LOCAL) "local" else target.osIcon)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            ExpressiveIconMedallion(
+                                icon = badge.icon,
+                                containerColor = badge.tint.copy(alpha = 0.2f),
+                                contentColor = badge.tint,
+                                size = 56.dp,
+                                iconSize = 28.dp,
+                                shape = expressiveCookieShape(8, 0.06f)
+                            )
+                            Column {
+                                Text(
+                                    target.label.ifBlank { target.address },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                StatusPillBadge(
+                                    label = protocol.label,
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "ENDPOINT",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    if (protocol == ConnectionProtocol.LOCAL) "local /system/bin/sh"
+                                    else "${target.username.ifBlank { "inherited" }}@${target.address}:${target.port ?: protocol.defaultPort}",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        if (target.tags.isNotBlank()) {
+                            Text(
+                                "Tags: ${target.tags}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (target.notes.isNotBlank()) {
+                            Text(
+                                target.notes,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = { onConnectHost(target) },
+                            shape = CircleShape,
+                            modifier = Modifier.fillMaxWidth().height(50.dp)
+                        ) {
+                            Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Open Terminal")
+                        }
+                        if (protocol == ConnectionProtocol.SSH || protocol == ConnectionProtocol.RESILIENT_SSH) {
+                            FilledTonalButton(
+                                onClick = { onOpenSftp(target) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                ),
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Browse SFTP")
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { onEditHost(target) },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Edit")
+                            }
+                            OutlinedButton(
+                                onClick = { onDuplicateHost(target) },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Clone")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostGridRow(
+    pair: List<HostEntity>,
+    isExpandedScreen: Boolean,
+    inspectedHost: HostEntity?,
+    onTap: (HostEntity) -> Unit,
+    onConnect: (HostEntity) -> Unit,
+    onSftp: (HostEntity) -> Unit,
+    onEdit: (HostEntity) -> Unit,
+    onDuplicate: (HostEntity) -> Unit,
+    onDelete: (HostEntity) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        pair.forEach { host ->
+            Box(modifier = Modifier.weight(1f)) {
+                HostGridCard(
+                    host = host,
+                    isSelected = isExpandedScreen && inspectedHost?.id == host.id,
+                    onTap = { onTap(host) },
+                    onConnect = { onConnect(host) },
+                    onSftp = { onSftp(host) },
+                    onEdit = { onEdit(host) },
+                    onDuplicate = { onDuplicate(host) },
+                    onDelete = { onDelete(host) }
+                )
+            }
+        }
+        if (pair.size == 1) {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun HostGridCard(
+    host: HostEntity,
+    isSelected: Boolean,
+    onTap: () -> Unit,
+    onConnect: () -> Unit,
+    onSftp: () -> Unit,
+    onEdit: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val protocol = runCatching { ConnectionProtocol.valueOf(host.protocol) }.getOrDefault(ConnectionProtocol.SSH)
+    val badge = HostIconStyle.fromId(if (protocol == ConnectionProtocol.LOCAL) "local" else host.osIcon)
+
+    Surface(
+        onClick = onTap,
+        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(24.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("host_card_${host.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, top = 14.dp, end = 6.dp, bottom = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ExpressiveIconMedallion(
+                    icon = badge.icon,
+                    containerColor = badge.tint.copy(alpha = 0.2f),
+                    contentColor = badge.tint,
+                    size = 44.dp,
+                    iconSize = 22.dp,
+                    shape = RoundedCornerShape(16.dp)
+                )
+
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = "Actions for ${host.label.ifBlank { host.address }}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    HostContextMenu(
+                        expanded = menuOpen,
+                        protocol = protocol,
+                        onDismiss = { menuOpen = false },
+                        onConnect = onConnect,
+                        onSftp = onSftp,
+                        onEdit = onEdit,
+                        onDuplicate = onDuplicate,
+                        onDelete = onDelete
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = host.label.ifBlank { host.address },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 10.dp)
+            )
+            val sub = if (protocol == ConnectionProtocol.LOCAL) {
+                "local shell"
+            } else {
+                "${host.username.ifBlank { "root" }}@${host.address}"
+            }
+            Text(
+                text = sub,
+                fontFamily = JetBrainsMonoFamily,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 10.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HostSegmentedRow(
+    host: HostEntity,
+    index: Int,
+    count: Int,
+    isSelected: Boolean,
+    onTap: () -> Unit,
+    onConnect: () -> Unit,
+    onSftp: () -> Unit,
+    onEdit: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val protocol = runCatching { ConnectionProtocol.valueOf(host.protocol) }.getOrDefault(ConnectionProtocol.SSH)
+    val badge = HostIconStyle.fromId(if (protocol == ConnectionProtocol.LOCAL) "local" else host.osIcon)
+    val extras = TermiVaultThemeExtras
+
+    Surface(
+        onClick = onTap,
+        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        shape = expressiveGroupShape(index, count),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("host_card_${host.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ExpressiveIconMedallion(
+                icon = badge.icon,
+                containerColor = badge.tint.copy(alpha = 0.2f),
+                contentColor = badge.tint,
+                size = 46.dp,
+                iconSize = 23.dp,
+                shape = RoundedCornerShape(16.dp)
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        host.label.ifBlank { host.address },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (host.jumpHostId != null) {
+                        Icon(
+                            Icons.Filled.Lan,
+                            contentDescription = "Uses jump host",
+                            tint = extras.statusSftp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                val sub = if (protocol == ConnectionProtocol.LOCAL) {
+                    "Local Android Shell"
+                } else {
+                    "${host.username.ifBlank { "inherited" }}@${host.address}:${host.port ?: protocol.defaultPort}"
+                }
+                Text(
+                    sub,
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "Actions for ${host.label.ifBlank { host.address }}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                HostContextMenu(
+                    expanded = menuOpen,
+                    protocol = protocol,
+                    onDismiss = { menuOpen = false },
+                    onConnect = onConnect,
+                    onSftp = onSftp,
+                    onEdit = onEdit,
+                    onDuplicate = onDuplicate,
+                    onDelete = onDelete
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostContextMenu(
+    expanded: Boolean,
+    protocol: ConnectionProtocol,
+    onDismiss: () -> Unit,
+    onConnect: () -> Unit,
+    onSftp: () -> Unit,
+    onEdit: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val extras = TermiVaultThemeExtras
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        DropdownMenuItem(
+            text = { Text("Connect Terminal") },
+            leadingIcon = { Icon(Icons.Filled.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            onClick = { onDismiss(); onConnect() }
+        )
+        if (protocol == ConnectionProtocol.SSH || protocol == ConnectionProtocol.RESILIENT_SSH) {
+            DropdownMenuItem(
+                text = { Text("Open SFTP") },
+                leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = extras.statusSftp) },
+                onClick = { onDismiss(); onSftp() }
+            )
+        }
+        DropdownMenuItem(
+            text = { Text("Edit") },
+            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+            onClick = { onDismiss(); onEdit() }
+        )
+        DropdownMenuItem(
+            text = { Text("Duplicate") },
+            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+            onClick = { onDismiss(); onDuplicate() }
+        )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        DropdownMenuItem(
+            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+            leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            onClick = { onDismiss(); onDelete() }
+        )
+    }
+}
+
+@Composable
+private fun GroupHeaderTile(
+    group: HostGroupEntity,
+    hostCount: Int,
+    hasVisibleChildren: Boolean,
+    onToggle: () -> Unit,
+    onEdit: () -> Unit
+) {
+    Surface(
+        onClick = onToggle,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = if (hasVisibleChildren) {
+            RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+        } else {
+            RoundedCornerShape(24.dp)
+        },
+        modifier = Modifier.semantics {
+            contentDescription = "${group.name} group, $hostCount hosts, ${if (group.isExpanded) "expanded" else "collapsed"}"
+        }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ExpressiveIconMedallion(
+                icon = if (group.isExpanded) Icons.Filled.FolderOpen else Icons.Filled.Folder,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                size = 42.dp,
+                iconSize = 20.dp,
+                shape = RoundedCornerShape(14.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    group.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    "$hostCount host${if (hostCount == 1) "" else "s"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onEdit) {
+                Icon(
+                    Icons.Filled.Edit,
+                    contentDescription = "Edit ${group.name} group",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Icon(
+                imageVector = if (group.isExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(end = 4.dp)
+            )
+        }
+    }
+}

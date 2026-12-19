@@ -1,0 +1,960 @@
+package com.termiusx.ui.sftp
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.termiusx.data.local.ConnectionProtocol
+import com.termiusx.ssh.SftpFileItem
+import com.termiusx.terminal.TransferDirection
+import com.termiusx.terminal.TransferState
+import com.termiusx.ui.TermiVaultViewModel
+import com.termiusx.ui.components.ConfirmDestructiveDialog
+import com.termiusx.ui.components.EmptyOrFilteredState
+import com.termiusx.ui.components.formatByteCount
+import com.termiusx.ui.theme.JetBrainsMonoFamily
+import com.termiusx.ui.theme.TermiVaultThemeExtras
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SftpScreen(
+    viewModel: TermiVaultViewModel,
+    onOpenTerminalWorkspace: () -> Unit
+) {
+    val sftpTabs by viewModel.sessionManager.sftpTabs.collectAsStateWithLifecycle()
+    val activeTabId by viewModel.sessionManager.activeSftpTabId.collectAsStateWithLifecycle()
+    val transfers by viewModel.sessionManager.transfers.collectAsStateWithLifecycle()
+    val hosts by viewModel.hosts.collectAsStateWithLifecycle()
+    val sshHosts = remember(hosts) {
+        hosts.filter { it.protocol == ConnectionProtocol.SSH.name || it.protocol == ConnectionProtocol.RESILIENT_SSH.name }
+    }
+
+    val extras = TermiVaultThemeExtras
+    val clipboard = LocalClipboardManager.current
+    val activeTab = sftpTabs.firstOrNull { it.id == activeTabId } ?: sftpTabs.lastOrNull()
+    val activeTransferCount = transfers.count { it.state == TransferState.IN_PROGRESS }
+    val scope = rememberCoroutineScope()
+
+    var showHostPicker by remember { mutableStateOf(false) }
+    var showTransfersSheet by remember { mutableStateOf(false) }
+    var showMkdirDialog by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<SftpFileItem?>(null) }
+    var chmodTarget by remember { mutableStateOf<SftpFileItem?>(null) }
+    var deleteTarget by remember { mutableStateOf<SftpFileItem?>(null) }
+    var editFileTarget by remember { mutableStateOf<Pair<SftpFileItem, String>?>(null) }
+    var pendingDownloadItem by remember { mutableStateOf<SftpFileItem?>(null) }
+
+    val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && activeTab != null) {
+            viewModel.sessionManager.enqueueSftpUpload(activeTab.id, uri)
+            showTransfersSheet = true
+        }
+    }
+
+    val downloadCreator = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        val item = pendingDownloadItem
+        pendingDownloadItem = null
+        if (uri != null && item != null && activeTab != null) {
+            viewModel.sessionManager.enqueueSftpDownload(activeTab.id, item, uri)
+            showTransfersSheet = true
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // SFTP Expressive Header / Tab Strip + Transfers Button
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (sftpTabs.isEmpty()) {
+                        Text(
+                            text = "SFTP",
+                            style = MaterialTheme.typography.displaySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    } else {
+                        sftpTabs.forEach { tab ->
+                            val selected = tab.id == activeTab?.id
+                            Surface(
+                                onClick = { viewModel.sessionManager.selectSftpTab(tab.id) },
+                                color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                                shape = CircleShape
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 14.dp, end = 0.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FolderOpen,
+                                        contentDescription = null,
+                                        tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else extras.statusSftp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = tab.hostLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    IconButton(onClick = { viewModel.sessionManager.closeSftpTab(tab.id) }) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Close ${tab.hostLabel}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = { showHostPicker = true },
+                    modifier = Modifier.testTag("btn_new_sftp_tab")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "Open SFTP host",
+                        tint = extras.statusSftp
+                    )
+                }
+
+                IconButton(
+                    onClick = { showTransfersSheet = true },
+                    modifier = Modifier.testTag("btn_sftp_transfers")
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (activeTransferCount > 0) {
+                                Badge(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ) {
+                                    Text("$activeTransferCount", fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SwapVert,
+                            contentDescription = "File transfers",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        if (activeTab == null) {
+            EmptyOrFilteredState(
+                icon = Icons.Filled.FolderOpen,
+                title = "Built-in SFTP Browser",
+                subtitle = "Browse remote directories, upload or download files, edit configs, and manage chmod permissions.",
+                actionLabel = "Select SSH Host",
+                onAction = { showHostPicker = true },
+                modifier = Modifier.padding(bottom = 84.dp)
+            )
+        } else {
+            // Tappable Breadcrumb Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = {
+                    val parent = activeTab.currentPath.trimEnd('/').substringBeforeLast('/', "").ifEmpty { "/" }
+                    viewModel.sessionManager.navigateSftp(activeTab.id, parent)
+                }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Parent folder",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                // Interactive path segments
+                val breadcrumbs = remember(activeTab.currentPath) {
+                    buildPathBreadcrumbs(activeTab.currentPath)
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    breadcrumbs.forEachIndexed { index, (label, path) ->
+                        val isLast = index == breadcrumbs.lastIndex
+                        Surface(
+                            onClick = {
+                                if (!isLast) {
+                                    viewModel.sessionManager.navigateSftp(activeTab.id, path)
+                                }
+                            },
+                            color = if (isLast) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = CircleShape,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Text(
+                                text = label,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                fontWeight = if (isLast) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isLast) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        if (!isLast) {
+                            Icon(
+                                imageVector = Icons.Filled.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Compact Action Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { viewModel.sessionManager.toggleSftpHidden(activeTab.id) }) {
+                        Icon(
+                            imageVector = if (activeTab.showHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                            contentDescription = if (activeTab.showHidden) "Hide dotfiles" else "Show dotfiles",
+                            tint = if (activeTab.showHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    IconButton(onClick = { showMkdirDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.CreateNewFolder,
+                            contentDescription = "New folder",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    IconButton(onClick = { uploadPicker.launch(arrayOf("*/*")) }) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudUpload,
+                            contentDescription = "Upload file",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        val host = hosts.firstOrNull { it.id == activeTab.hostId }
+                        if (host != null) {
+                            viewModel.connectHost(host)
+                            onOpenTerminalWorkspace()
+                        }
+                    }) {
+                        Icon(
+                            imageVector = Icons.Filled.Terminal,
+                            contentDescription = "Open Terminal",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    IconButton(onClick = { viewModel.sessionManager.navigateSftp(activeTab.id, activeTab.currentPath) }) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Refresh directory",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            when {
+                activeTab.isLoading -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(color = extras.statusSftp)
+                            Text(
+                                text = "Loading ${activeTab.currentPath}…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                activeTab.errorMessage != null -> {
+                    EmptyOrFilteredState(
+                        icon = Icons.Filled.Warning,
+                        title = "SFTP Error",
+                        subtitle = activeTab.errorMessage,
+                        actionLabel = "Retry",
+                        onAction = { viewModel.sessionManager.navigateSftp(activeTab.id, activeTab.currentPath) }
+                    )
+                }
+                else -> {
+                    val visibleFiles = remember(activeTab.files, activeTab.showHidden) {
+                        if (activeTab.showHidden) activeTab.files
+                        else activeTab.files.filterNot { it.name.startsWith(".") }
+                    }
+                    if (visibleFiles.isEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            EmptyOrFilteredState(
+                                icon = Icons.Filled.FolderOpen,
+                                title = "Empty Folder",
+                                subtitle = if (!activeTab.showHidden && activeTab.files.isNotEmpty()) {
+                                    "Hidden dotfiles exist here. Tap the eye icon to reveal them."
+                                } else {
+                                    "No files in ${activeTab.currentPath}."
+                                },
+                                actionLabel = "Upload File",
+                                onAction = { uploadPicker.launch(arrayOf("*/*")) },
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            OutlinedButton(
+                                onClick = { showMkdirDialog = true },
+                                modifier = Modifier.padding(bottom = 24.dp)
+                            ) {
+                                Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("New Folder")
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(visibleFiles, key = { it.fullPath }) { item ->
+                                SftpFileRow(
+                                    item = item,
+                                    onOpen = {
+                                        if (item.isDirectory) {
+                                            viewModel.sessionManager.navigateSftp(activeTab.id, item.fullPath)
+                                        } else {
+                                            scope.launch {
+                                                viewModel.sessionManager.sftpReadText(activeTab.id, item.fullPath)
+                                                    .onSuccess { text -> editFileTarget = item to text }
+                                                    .onFailure { err -> viewModel.postMessage(err.message ?: "Preview failed") }
+                                            }
+                                        }
+                                    },
+                                    onDownload = {
+                                        pendingDownloadItem = item
+                                        downloadCreator.launch(item.name)
+                                    },
+                                    onEditText = {
+                                        scope.launch {
+                                            viewModel.sessionManager.sftpReadText(activeTab.id, item.fullPath)
+                                                .onSuccess { text -> editFileTarget = item to text }
+                                                .onFailure { err -> viewModel.postMessage(err.message ?: "Open failed") }
+                                        }
+                                    },
+                                    onCopyPath = {
+                                        clipboard.setText(AnnotatedString(item.fullPath))
+                                        viewModel.postMessage("Path copied: ${item.fullPath}")
+                                    },
+                                    onChmod = { chmodTarget = item },
+                                    onRename = { renameTarget = item },
+                                    onDelete = { deleteTarget = item }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showHostPicker) {
+        AlertDialog(
+            onDismissRequest = { showHostPicker = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Open SFTP Connection", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                if (sshHosts.isEmpty()) {
+                    Text(
+                        text = "No SSH hosts found. Add an SSH host first to browse files over SFTP.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.height(260.dp)
+                    ) {
+                        items(sshHosts, key = { it.id }) { host ->
+                            Card(
+                                onClick = {
+                                    viewModel.openSftpForHost(host)
+                                    showHostPicker = false
+                                },
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                                shape = MaterialTheme.shapes.medium
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = extras.statusSftp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = host.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "${host.username.ifBlank { "root" }}@${host.address}",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHostPicker = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showTransfersSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showTransfersSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Transfers",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (transfers.any { it.state != TransferState.IN_PROGRESS }) {
+                        TextButton(onClick = { viewModel.sessionManager.clearCompletedTransfers() }) {
+                            Text("Clear Done")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (transfers.isEmpty()) {
+                    Text(
+                        text = "No active or recent file transfers.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 24.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                        modifier = Modifier.height(300.dp)
+                    ) {
+                        items(transfers, key = { it.id }) { tx ->
+                            val isFailed = tx.state == TransferState.FAILED
+                            val isDone = tx.state == TransferState.COMPLETED
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                                shape = MaterialTheme.shapes.medium
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = if (tx.direction == TransferDirection.UPLOAD) Icons.Filled.CloudUpload else Icons.Filled.Download,
+                                            contentDescription = null,
+                                            tint = if (isFailed) MaterialTheme.colorScheme.error else if (isDone) extras.statusConnected else extras.statusSftp,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = tx.fileName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val bytesInfo = if (tx.totalBytes > 0L) {
+                                                "${formatByteCount(tx.bytesTransferred)} / ${formatByteCount(tx.totalBytes)}"
+                                            } else {
+                                                formatByteCount(tx.bytesTransferred)
+                                            }
+                                            Text(
+                                                text = "${tx.hostLabel} • ${tx.state.name} • $bytesInfo",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (tx.state == TransferState.IN_PROGRESS) {
+                                            IconButton(onClick = { viewModel.sessionManager.cancelTransfer(tx.id) }) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Cancel transfer",
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (!tx.errorMessage.isNullOrBlank()) {
+                                        Text(
+                                            text = tx.errorMessage,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                    val progress = (tx.bytesTransferred.toFloat() / tx.totalBytes.coerceAtLeast(1L)).coerceIn(0f, 1f)
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        color = if (isFailed) MaterialTheme.colorScheme.error else if (isDone) extras.statusConnected else extras.statusSftp,
+                                        trackColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showMkdirDialog && activeTab != null) {
+        var name by remember { mutableStateOf("") }
+        val trimmed = name.trim()
+        val invalidName = trimmed.contains("/") || trimmed == "." || trimmed == ".."
+        AlertDialog(
+            onDismissRequest = { showMkdirDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Create Remote Folder", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Folder Name") },
+                    isError = invalidName,
+                    supportingText = {
+                        if (invalidName) Text("Folder name cannot contain '/' or be '.' / '..'")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.sessionManager.sftpMkdir(activeTab.id, trimmed)
+                        showMkdirDialog = false
+                    },
+                    enabled = trimmed.isNotEmpty() && !invalidName
+                ) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { showMkdirDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    renameTarget?.let { target ->
+        var newName by remember(target.fullPath) { mutableStateOf(target.name) }
+        val trimmed = newName.trim()
+        val invalidName = trimmed.contains("/") || trimmed == "." || trimmed == ".."
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Rename", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("New Name") },
+                    isError = invalidName,
+                    supportingText = {
+                        if (invalidName) Text("Name cannot contain '/' or be '.' / '..'")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        activeTab?.let { viewModel.sessionManager.sftpRename(it.id, target, trimmed) }
+                        renameTarget = null
+                    },
+                    enabled = trimmed.isNotEmpty() && !invalidName && trimmed != target.name
+                ) { Text("Rename") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    chmodTarget?.let { target ->
+        var octal by remember(target.fullPath) { mutableStateOf(target.octalPermissions.toString(8)) }
+        AlertDialog(
+            onDismissRequest = { chmodTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Edit Permissions (chmod)", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${target.name} (${target.permissionsString})",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "Presets",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("600", "644", "755", "777").forEach { preset ->
+                            FilterChip(
+                                selected = octal == preset,
+                                onClick = { octal = preset },
+                                label = { Text(preset, fontFamily = JetBrainsMonoFamily) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = octal,
+                        onValueChange = { if (it.length <= 4 && it.all { c -> c in '0'..'7' }) octal = it },
+                        label = { Text("Octal Mode (e.g. 755 or 644)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        activeTab?.let { viewModel.sessionManager.sftpChmod(it.id, target, octal) }
+                        chmodTarget = null
+                    },
+                    enabled = octal.length in 3..4
+                ) { Text("Apply") }
+            },
+            dismissButton = { TextButton(onClick = { chmodTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    deleteTarget?.let { target ->
+        ConfirmDestructiveDialog(
+            title = if (target.isDirectory) "Delete Remote Folder?" else "Delete Remote File?",
+            message = "Permanently remove \"${target.name}\" from ${activeTab?.hostLabel ?: "remote host"}?",
+            confirmLabel = "Delete",
+            onConfirm = {
+                activeTab?.let { viewModel.sessionManager.sftpDelete(it.id, target) }
+            },
+            onDismiss = { deleteTarget = null }
+        )
+    }
+
+    editFileTarget?.let { (item, initialContent) ->
+        var content by remember(item.fullPath) { mutableStateOf(initialContent) }
+        AlertDialog(
+            onDismissRequest = { editFileTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text(item.name, style = MaterialTheme.typography.titleLarge) },
+            text = {
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 11.sp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val tabId = activeTab?.id ?: return@Button
+                        scope.launch {
+                            viewModel.sessionManager.sftpWriteText(tabId, item.fullPath, content)
+                                .onSuccess {
+                                    viewModel.postMessage("Saved ${item.name}")
+                                    viewModel.sessionManager.navigateSftp(tabId, activeTab.currentPath)
+                                }
+                                .onFailure { viewModel.postMessage("Save failed: ${it.message}") }
+                            editFileTarget = null
+                        }
+                    }
+                ) { Text("Save Remote File") }
+            },
+            dismissButton = { TextButton(onClick = { editFileTarget = null }) { Text("Close") } }
+        )
+    }
+}
+
+@Composable
+private fun SftpFileRow(
+    item: SftpFileItem,
+    onOpen: () -> Unit,
+    onDownload: () -> Unit,
+    onEditText: () -> Unit,
+    onCopyPath: () -> Unit,
+    onChmod: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val extras = TermiVaultThemeExtras
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Card(
+        onClick = onOpen,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = when {
+                    item.isDirectory -> Icons.Filled.Folder
+                    item.isSymlink -> Icons.Filled.Link
+                    else -> Icons.Filled.InsertDriveFile
+                },
+                contentDescription = null,
+                tint = if (item.isDirectory) extras.statusSftp else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${item.permissionsString} • ${if (item.isDirectory) "Folder" else formatByteCount(item.sizeBytes)}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+            if (!item.isDirectory) {
+                IconButton(onClick = onDownload) {
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = "Download ${item.name}",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "More actions for ${item.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    if (!item.isDirectory) {
+                        DropdownMenuItem(
+                            text = { Text("Preview / Edit Text") },
+                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            onClick = { menuExpanded = false; onEditText() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Download to Device") },
+                            leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null, tint = extras.statusSftp) },
+                            onClick = { menuExpanded = false; onDownload() }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Copy Full Path") },
+                        leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                        onClick = { menuExpanded = false; onCopyPath() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Permissions (chmod)") },
+                        leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                        onClick = { menuExpanded = false; onChmod() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Rename") },
+                        leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
+                        onClick = { menuExpanded = false; onRename() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                        onClick = { menuExpanded = false; onDelete() }
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun buildPathBreadcrumbs(path: String): List<Pair<String, String>> {
+    val clean = path.trim().ifEmpty { "/" }
+    if (clean == "/") return listOf("/" to "/")
+    val segments = clean.split('/').filter { it.isNotEmpty() }
+    val result = mutableListOf("/" to "/")
+    var acc = ""
+    segments.forEach { seg ->
+        acc = "$acc/$seg"
+        result.add(seg to acc)
+    }
+    return result
+}
