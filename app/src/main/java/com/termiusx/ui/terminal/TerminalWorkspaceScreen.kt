@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -38,7 +39,6 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -178,11 +178,24 @@ fun TerminalWorkspaceScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Box(
-                                    Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(dotColor)
-                                )
+                                    modifier = Modifier.size(14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (tab.status == SessionStatus.CONNECTED) {
+                                        Box(
+                                            Modifier
+                                                .size(14.dp)
+                                                .clip(CircleShape)
+                                                .background(dotColor.copy(alpha = 0.28f))
+                                        )
+                                    }
+                                    Box(
+                                        Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor)
+                                    )
+                                }
                                 Text(
                                     text = tab.title,
                                     style = MaterialTheme.typography.labelLarge,
@@ -523,7 +536,7 @@ fun TerminalWorkspaceScreen(
                                             broadcastSnippet = snip
                                         }) {
                                             Icon(
-                                                Icons.Filled.Send,
+                                                Icons.AutoMirrored.Filled.Send,
                                                 contentDescription = "Broadcast snippet",
                                                 tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(18.dp)

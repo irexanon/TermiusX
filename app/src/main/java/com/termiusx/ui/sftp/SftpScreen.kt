@@ -26,25 +26,41 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
@@ -55,6 +71,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -80,11 +97,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -100,6 +121,15 @@ import com.termiusx.ui.components.formatByteCount
 import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.TermiVaultThemeExtras
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class SftpSortMode(val label: String) {
+    NAME("Name"),
+    SIZE("Size"),
+    MODIFIED("Modified")
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -124,6 +154,10 @@ fun SftpScreen(
     var showHostPicker by remember { mutableStateOf(false) }
     var showTransfersSheet by remember { mutableStateOf(false) }
     var showMkdirDialog by remember { mutableStateOf(false) }
+    var showSearchField by remember { mutableStateOf(false) }
+    var searchFilter by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(SftpSortMode.NAME) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<SftpFileItem?>(null) }
     var chmodTarget by remember { mutableStateOf<SftpFileItem?>(null) }
     var deleteTarget by remember { mutableStateOf<SftpFileItem?>(null) }
@@ -364,6 +398,45 @@ fun SftpScreen(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = {
+                        showSearchField = !showSearchField
+                        if (!showSearchField) searchFilter = ""
+                    }) {
+                        Icon(
+                            imageVector = if (showSearchField) Icons.Filled.Close else Icons.Filled.Search,
+                            contentDescription = if (showSearchField) "Close file filter" else "Filter files",
+                            tint = if (showSearchField) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Box {
+                        IconButton(onClick = { showSortMenu = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = "Sort files",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showSortMenu,
+                            onDismissRequest = { showSortMenu = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            SftpSortMode.entries.forEach { mode ->
+                                DropdownMenuItem(
+                                    text = { Text("Sort by ${mode.label}") },
+                                    trailingIcon = if (sortMode == mode) {
+                                        { Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                    } else null,
+                                    onClick = {
+                                        sortMode = mode
+                                        showSortMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    IconButton(onClick = {
                         val host = hosts.firstOrNull { it.id == activeTab.hostId }
                         if (host != null) {
                             viewModel.connectHost(host)
@@ -386,6 +459,27 @@ fun SftpScreen(
                         )
                     }
                 }
+            }
+            if (showSearchField) {
+                OutlinedTextField(
+                    value = searchFilter,
+                    onValueChange = { searchFilter = it },
+                    placeholder = { Text("Filter files in ${activeTab.currentPath}…") },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = if (searchFilter.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { searchFilter = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear filter", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    } else null,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -415,9 +509,22 @@ fun SftpScreen(
                     )
                 }
                 else -> {
-                    val visibleFiles = remember(activeTab.files, activeTab.showHidden) {
-                        if (activeTab.showHidden) activeTab.files
+                    val visibleFiles = remember(activeTab.files, activeTab.showHidden, searchFilter, sortMode) {
+                        val hiddenFiltered = if (activeTab.showHidden) activeTab.files
                         else activeTab.files.filterNot { it.name.startsWith(".") }
+                        val queryFiltered = if (searchFilter.isBlank()) hiddenFiltered
+                        else hiddenFiltered.filter { it.name.contains(searchFilter, ignoreCase = true) }
+                        when (sortMode) {
+                            SftpSortMode.NAME -> queryFiltered.sortedWith(
+                                compareByDescending<SftpFileItem> { it.isDirectory }.thenBy { it.name.lowercase() }
+                            )
+                            SftpSortMode.SIZE -> queryFiltered.sortedWith(
+                                compareByDescending<SftpFileItem> { it.isDirectory }.thenByDescending { it.sizeBytes }
+                            )
+                            SftpSortMode.MODIFIED -> queryFiltered.sortedWith(
+                                compareByDescending<SftpFileItem> { it.isDirectory }.thenByDescending { it.modifiedEpochSec }
+                            )
+                        }
                     }
                     if (visibleFiles.isEmpty()) {
                         Column(
@@ -426,24 +533,30 @@ fun SftpScreen(
                             verticalArrangement = Arrangement.Center
                         ) {
                             EmptyOrFilteredState(
-                                icon = Icons.Filled.FolderOpen,
-                                title = "Empty Folder",
-                                subtitle = if (!activeTab.showHidden && activeTab.files.isNotEmpty()) {
-                                    "Hidden dotfiles exist here. Tap the eye icon to reveal them."
-                                } else {
-                                    "No files in ${activeTab.currentPath}."
+                                icon = if (searchFilter.isNotBlank()) Icons.Filled.SearchOff else Icons.Filled.FolderOpen,
+                                title = if (searchFilter.isNotBlank()) "No Matching Files" else "Empty Folder",
+                                subtitle = when {
+                                    searchFilter.isNotBlank() -> "No files match '$searchFilter'."
+                                    !activeTab.showHidden && activeTab.files.isNotEmpty() ->
+                                        "Hidden dotfiles exist here. Tap the eye icon to reveal them."
+                                    else -> "No files in ${activeTab.currentPath}."
                                 },
-                                actionLabel = "Upload File",
-                                onAction = { uploadPicker.launch(arrayOf("*/*")) },
+                                actionLabel = if (searchFilter.isNotBlank()) "Clear Filter" else "Upload File",
+                                onAction = {
+                                    if (searchFilter.isNotBlank()) searchFilter = ""
+                                    else uploadPicker.launch(arrayOf("*/*"))
+                                },
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            OutlinedButton(
-                                onClick = { showMkdirDialog = true },
-                                modifier = Modifier.padding(bottom = 24.dp)
-                            ) {
-                                Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("New Folder")
+                            if (searchFilter.isBlank()) {
+                                OutlinedButton(
+                                    onClick = { showMkdirDialog = true },
+                                    modifier = Modifier.padding(bottom = 24.dp)
+                                ) {
+                                    Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("New Folder")
+                                }
                             }
                         }
                     } else {
@@ -733,11 +846,19 @@ fun SftpScreen(
     }
 
     chmodTarget?.let { target ->
-        var octal by remember(target.fullPath) { mutableStateOf(target.octalPermissions.toString(8)) }
+        var octal by remember(target.fullPath) {
+            mutableStateOf((target.octalPermissions and 0x1FF).toString(8).padStart(3, '0'))
+        }
+        val permInt = octal.takeLast(3).toIntOrNull(8) ?: 0
+        fun updateBit(bitMask: Int, enabled: Boolean) {
+            val updated = if (enabled) (permInt or bitMask) else (permInt and bitMask.inv())
+            val prefix = if (octal.length == 4) octal.first().toString() else ""
+            octal = prefix + (updated and 0x1FF).toString(8).padStart(3, '0')
+        }
         AlertDialog(
             onDismissRequest = { chmodTarget = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Edit Permissions (chmod)", style = MaterialTheme.typography.headlineSmall) },
+            title = { Text("Permissions (chmod)", style = MaterialTheme.typography.headlineSmall) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -746,11 +867,63 @@ fun SftpScreen(
                         fontFamily = JetBrainsMonoFamily,
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Text(
-                        text = "Presets",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    // 3x3 Interactive Unix Permission Matrix
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Spacer(Modifier.weight(1.2f))
+                                listOf("Read", "Write", "Exec").forEach { col ->
+                                    Text(
+                                        col,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            val scopes = listOf(
+                                Triple("Owner", 6, listOf(0b100, 0b010, 0b001)),
+                                Triple("Group", 3, listOf(0b100, 0b010, 0b001)),
+                                Triple("Other", 0, listOf(0b100, 0b010, 0b001))
+                            )
+                            scopes.forEach { (scopeLabel, shift, bits) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        scopeLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1.2f)
+                                    )
+                                    bits.forEach { bit ->
+                                        val mask = bit shl shift
+                                        Box(
+                                            modifier = Modifier.weight(1f),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Checkbox(
+                                                checked = (permInt and mask) != 0,
+                                                onCheckedChange = { checked -> updateBit(mask, checked) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -847,6 +1020,8 @@ private fun SftpFileRow(
 ) {
     val extras = TermiVaultThemeExtras
     var menuExpanded by remember { mutableStateOf(false) }
+    val dateFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+    val (fileIcon, fileTint) = rememberFileIconSpec(item)
 
     Card(
         onClick = onOpen,
@@ -859,16 +1034,20 @@ private fun SftpFileRow(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = when {
-                    item.isDirectory -> Icons.Filled.Folder
-                    item.isSymlink -> Icons.Filled.Link
-                    else -> Icons.Filled.InsertDriveFile
-                },
-                contentDescription = null,
-                tint = if (item.isDirectory) extras.statusSftp else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(fileTint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = fileIcon,
+                    contentDescription = null,
+                    tint = fileTint,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -878,11 +1057,14 @@ private fun SftpFileRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val timePart = if (item.modifiedEpochSec > 0L) " • ${dateFormat.format(Date(item.modifiedEpochSec * 1000L))}" else ""
                 Text(
-                    text = "${item.permissionsString} • ${if (item.isDirectory) "Folder" else formatByteCount(item.sizeBytes)}",
+                    text = "${item.permissionsString} • ${if (item.isDirectory) "Folder" else formatByteCount(item.sizeBytes)}$timePart",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontFamily = JetBrainsMonoFamily,
-                    style = MaterialTheme.typography.labelSmall
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (!item.isDirectory) {
@@ -957,4 +1139,31 @@ private fun buildPathBreadcrumbs(path: String): List<Pair<String, String>> {
         result.add(seg to acc)
     }
     return result
+}
+
+@Composable
+private fun rememberFileIconSpec(item: SftpFileItem): Pair<ImageVector, Color> {
+    val extras = TermiVaultThemeExtras
+    if (item.isDirectory) return Icons.Filled.Folder to extras.statusSftp
+    if (item.isSymlink) return Icons.Filled.Link to MaterialTheme.colorScheme.tertiary
+    val ext = item.name.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        "yml", "yaml", "toml" -> Icons.Filled.AccountTree to MaterialTheme.colorScheme.tertiary
+        "json" -> Icons.Filled.DataObject to MaterialTheme.colorScheme.tertiary
+        "sh", "bash", "zsh", "fish", "ps1", "bat" -> Icons.Filled.Terminal to MaterialTheme.colorScheme.secondary
+        "xml", "html", "css", "js", "ts", "kt", "kts", "java", "py", "go", "rs", "c", "cpp", "h", "dart", "swift", "php", "rb", "ini", "conf", "env", "properties" ->
+            Icons.Filled.Code to MaterialTheme.colorScheme.primary
+        "md", "txt", "log", "rtf" -> Icons.Filled.Description to MaterialTheme.colorScheme.onSurfaceVariant
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "heic" ->
+            Icons.Filled.Image to MaterialTheme.colorScheme.primary
+        "pdf" -> Icons.Filled.PictureAsPdf to MaterialTheme.colorScheme.error
+        "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar" ->
+            Icons.Filled.Archive to MaterialTheme.colorScheme.tertiary
+        "csv", "tsv", "xls", "xlsx" -> Icons.Filled.TableChart to MaterialTheme.colorScheme.secondary
+        "db", "sqlite", "sqlite3", "sql" -> Icons.Filled.Storage to MaterialTheme.colorScheme.secondary
+        "mp3", "wav", "flac", "aac", "ogg", "m4a" -> Icons.Filled.AudioFile to MaterialTheme.colorScheme.primary
+        "mp4", "mkv", "webm", "mov", "avi" -> Icons.Filled.VideoFile to MaterialTheme.colorScheme.primary
+        "apk", "aab", "deb", "rpm" -> Icons.Filled.Apps to MaterialTheme.colorScheme.tertiary
+        else -> Icons.AutoMirrored.Filled.InsertDriveFile to MaterialTheme.colorScheme.onSurfaceVariant
+    }
 }

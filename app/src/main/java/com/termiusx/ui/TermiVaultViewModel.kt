@@ -269,7 +269,7 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
             try {
                 val generated = SshKeyGenerator.generate(
                     algorithm = algorithm,
-                    comment = label.ifBlank { "termivault" },
+                    comment = label.ifBlank { "termiusx" },
                     passphrase = passphrase
                 )
                 repository.saveKeychain(
@@ -435,7 +435,7 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
                     ?: error("Cannot read selected file")
                 val content = inp.bufferedReader().use { it.readText() }
                 val count = repository.importEncryptedBackup(content, passphrase)
-                _statusMessage.value = "Imported $count vault items"
+                _statusMessage.value = "Imported $count items"
             } catch (t: Throwable) {
                 _statusMessage.value = "Import failed: ${t.message}"
             }

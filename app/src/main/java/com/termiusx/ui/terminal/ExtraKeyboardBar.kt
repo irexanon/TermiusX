@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,7 +48,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -343,12 +347,30 @@ private fun KeycapIconChip(
     onClick: () -> Unit
 ) {
     val extras = TermiVaultThemeExtras
+    val scope = rememberCoroutineScope()
     Surface(
-        onClick = onClick,
         color = extras.keycapSurface,
         shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.minimumInteractiveComponentSize()
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(8.dp))
+            .pointerInput(onClick) {
+                detectTapGestures(
+                    onPress = {
+                        onClick()
+                        val repeatJob = scope.launch {
+                            delay(320)
+                            while (true) {
+                                onClick()
+                                delay(65)
+                            }
+                        }
+                        tryAwaitRelease()
+                        repeatJob.cancel()
+                    }
+                )
+            }
     ) {
         Box(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),

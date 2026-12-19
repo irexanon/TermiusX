@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -40,7 +41,6 @@ import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.SearchOff
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -1043,7 +1043,7 @@ fun SnippetsSection(
                                     if (activeTabs.isNotEmpty()) {
                                         IconButton(onClick = { broadcastSnippet = snip }) {
                                             Icon(
-                                                Icons.Filled.Send,
+                                                Icons.AutoMirrored.Filled.Send,
                                                 contentDescription = "Broadcast ${snip.title} to sessions",
                                                 tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(18.dp)
@@ -1381,7 +1381,8 @@ fun SessionLogsSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "${logs.size} recorded log(s)",
+                if (searchQuery.isBlank()) "${logs.size} recorded log(s)"
+                else "${filtered.size} of ${logs.size} log(s)",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

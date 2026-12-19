@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 
@@ -27,10 +28,11 @@ class ActiveTunnelHandle(
 
     fun stop() {
         runCatching {
+            val effBindHost = rule.bindHost.ifBlank { "127.0.0.1" }
             val type = PortForwardType.valueOf(rule.type)
             when (type) {
-                PortForwardType.LOCAL -> primarySession.delPortForwardingL(rule.bindHost, rule.bindPort)
-                PortForwardType.REMOTE -> primarySession.delPortForwardingR(rule.bindHost, rule.bindPort)
+                PortForwardType.LOCAL -> primarySession.delPortForwardingL(effBindHost, rule.bindPort)
+                PortForwardType.REMOTE -> primarySession.delPortForwardingR(effBindHost, rule.bindPort)
                 PortForwardType.DYNAMIC -> {
                     socksJob?.cancel()
                     socksServerSocket?.close()
@@ -71,7 +73,10 @@ object TunnelEngine {
             }
             PortForwardType.DYNAMIC -> {
                 val bindAddr = InetAddress.getByName(rule.bindHost.ifBlank { "127.0.0.1" })
-                val server = ServerSocket(rule.bindPort, 32, bindAddr)
+                val server = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(bindAddr, rule.bindPort), 32)
+                }
                 val job = scope.launch {
                     while (isActive && !server.isClosed && primarySession.isConnected) {
                         val client = runCatching { server.accept() }.getOrNull() ?: break

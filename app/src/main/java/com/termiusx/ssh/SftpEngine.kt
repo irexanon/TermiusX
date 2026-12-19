@@ -34,8 +34,19 @@ class SftpClientSession(
         channelSftp.pwd()
     }
 
+    private fun normalizeDir(path: String): String {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty() || trimmed == "/") return "/"
+        return trimmed.trimEnd('/')
+    }
+
+    private fun joinRemotePath(dir: String, name: String): String {
+        val base = normalizeDir(dir)
+        return if (base == "/") "/$name" else "$base/$name"
+    }
+
     suspend fun listDirectory(path: String): List<SftpFileItem> = withContext(Dispatchers.IO) {
-        val normalized = if (path.isBlank()) "/" else path
+        val normalized = normalizeDir(path)
         @Suppress("UNCHECKED_CAST")
         val entries = channelSftp.ls(normalized) as java.util.Vector<ChannelSftp.LsEntry>
         entries
@@ -43,11 +54,7 @@ class SftpClientSession(
             .map { entry ->
                 val attrs: SftpATTRS = entry.attrs
                 val perms = attrs.permissionsString ?: "----------"
-                val childPath = if (normalized.endsWith("/")) {
-                    normalized + entry.filename
-                } else {
-                    "$normalized/${entry.filename}"
-                }
+                val childPath = joinRemotePath(normalized, entry.filename)
                 SftpFileItem(
                     name = entry.filename,
                     fullPath = childPath,
@@ -97,19 +104,30 @@ class SftpClientSession(
         channelSftp.rmdir(dirPath)
     }
 
-    suspend fun readTextFile(path: String, maxBytes: Int = 512 * 1024): String = withContext(Dispatchers.IO) {
+    suspend fun readTextFile(path: String, maxBytes: Int = 1024 * 1024): String = withContext(Dispatchers.IO) {
+        val attrs = runCatching { channelSftp.lstat(path) }.getOrNull()
+        if (attrs != null && attrs.size > maxBytes) {
+            error("File is too large for inline editor (> 1 MB). Download it instead.")
+        }
         val out = ByteArrayOutputStream()
         channelSftp.get(path).use { input ->
             val buf = ByteArray(8192)
             var total = 0
-            while (total < maxBytes) {
-                val read = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+            while (total <= maxBytes) {
+                val read = input.read(buf, 0, minOf(buf.size, maxBytes + 1 - total))
                 if (read <= 0) break
                 out.write(buf, 0, read)
                 total += read
             }
+            if (total > maxBytes) {
+                error("File is too large for inline editor (> 1 MB). Download it instead.")
+            }
         }
-        out.toString(Charsets.UTF_8.name())
+        val bytes = out.toByteArray()
+        if (bytes.any { it == 0.toByte() }) {
+            error("Binary file cannot be opened in the text editor.")
+        }
+        String(bytes, Charsets.UTF_8)
     }
 
     suspend fun writeTextFile(path: String, content: String) = withContext(Dispatchers.IO) {
@@ -158,7 +176,7 @@ class SftpClientSession(
         onProgress: (transferred: Long, total: Long) -> Unit
     ): String = withContext(Dispatchers.IO) {
         val fileName = resolveDisplayName(contentResolver, sourceUri) ?: "upload_${System.currentTimeMillis()}"
-        val remotePath = if (remoteDir.endsWith("/")) "$remoteDir$fileName" else "$remoteDir/$fileName"
+        val remotePath = joinRemotePath(remoteDir, fileName)
         val sizeHint = resolveFileSize(contentResolver, sourceUri)
         val input = contentResolver.openInputStream(sourceUri)
             ?: error("Unable to open selected file for reading.")

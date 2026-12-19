@@ -28,21 +28,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -131,13 +137,20 @@ fun TerminalCanvasView(
     val sentinel = "\u200B"
     var proxyText by remember { mutableStateOf(sentinel) }
 
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val allLines = remember(snapshot.revision) {
         snapshot.scrollback + snapshot.screen
     }
+    val isNearBottom by remember(allLines.size) {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            allLines.isEmpty() || lastVisible >= (allLines.size - 4).coerceAtLeast(0)
+        }
+    }
 
     LaunchedEffect(snapshot.revision, allLines.size) {
-        if (allLines.isNotEmpty()) {
+        if (allLines.isNotEmpty() && isNearBottom) {
             listState.scrollToItem((allLines.size - 1).coerceAtLeast(0))
         }
     }
@@ -334,6 +347,42 @@ fun TerminalCanvasView(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !isNearBottom && allLines.size > 12,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 14.dp, bottom = 14.dp)
+        ) {
+            Surface(
+                onClick = {
+                    scope.launch {
+                        if (allLines.isNotEmpty()) {
+                            listState.animateScrollToItem(allLines.size - 1)
+                        }
+                    }
+                },
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                shape = CircleShape,
+                shadowElevation = 4.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = "Jump to bottom",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Latest", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }

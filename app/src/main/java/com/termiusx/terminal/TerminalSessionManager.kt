@@ -311,7 +311,7 @@ class TerminalSessionManager(
                 fallbackThemeId = defaultThemeId
             )
         } catch (t: Throwable) {
-            val msg = t.message ?: "Connection failed"
+            val msg = SshConnectionEngine.formatConnectionError(t)
             updateTabStatus(tabId, SessionStatus.ERROR, msg)
             runtime.emulator.feedLocalText("\r\n\u001B[31m[Connection Error: $msg]\u001B[0m\r\n")
         }
@@ -477,10 +477,15 @@ class TerminalSessionManager(
         if (tab.protocol == ConnectionProtocol.LOCAL) {
             updateTabStatus(tabId, SessionStatus.CONNECTING, null)
             scope.launch {
-                val transport = SshConnectionEngine.openLocalShell(appContext)
-                runtime.transport = transport
-                updateTabStatus(tabId, SessionStatus.CONNECTED, null)
-                startReaderLoop(tabId, runtime, false, false, fallbackThemeId)
+                try {
+                    val transport = SshConnectionEngine.openLocalShell(appContext)
+                    runtime.transport = transport
+                    updateTabStatus(tabId, SessionStatus.CONNECTED, null)
+                    runtime.emulator.feedLocalText("\r\nTermiusX Local Shell (/system/bin/sh)\n")
+                    startReaderLoop(tabId, runtime, false, false, fallbackThemeId)
+                } catch (t: Throwable) {
+                    updateTabStatus(tabId, SessionStatus.ERROR, t.message ?: "Local shell failed")
+                }
             }
         } else {
             val host = runtime.resolvedConfig?.host ?: return
@@ -550,8 +555,14 @@ class TerminalSessionManager(
                     fallbackThemeId = defaultThemeId,
                     onVerifyHostKey = { prompt -> verifyHostKeyInteractive(prompt) }
                 )
-                val channel = primary.openChannel("sftp") as ChannelSftp
-                channel.connect(10_000)
+                val channel = try {
+                    val ch = primary.openChannel("sftp") as ChannelSftp
+                    ch.connect(10_000)
+                    ch
+                } catch (t: Throwable) {
+                    chain.asReversed().forEach { runCatching { it.disconnect() } }
+                    throw t
+                }
                 val sftp = SftpClientSession(chain, primary, channel)
                 sftpSessions[tabId] = sftp
                 val startDir = sftp.pwd()
@@ -567,11 +578,12 @@ class TerminalSessionManager(
                     }
                 }
             } catch (t: Throwable) {
+                val msg = SshConnectionEngine.formatConnectionError(t)
                 _sftpTabs.update { list ->
                     list.map {
                         if (it.id == tabId) it.copy(
                             isLoading = false,
-                            errorMessage = t.message ?: "Failed to open SFTP session"
+                            errorMessage = msg
                         ) else it
                     }
                 }
@@ -707,7 +719,8 @@ class TerminalSessionManager(
                 navigateSftp(tabId, tab.currentPath)
             } catch (t: Throwable) {
                 updateTransfer(transferId) {
-                    it.copy(state = TransferState.FAILED, errorMessage = t.message)
+                    if (cancelFlag.get()) it.copy(state = TransferState.CANCELLED, errorMessage = null)
+                    else it.copy(state = TransferState.FAILED, errorMessage = SshConnectionEngine.formatConnectionError(t))
                 }
             }
         }
@@ -748,7 +761,8 @@ class TerminalSessionManager(
                 updateTransfer(transferId) { it.copy(state = finalState) }
             } catch (t: Throwable) {
                 updateTransfer(transferId) {
-                    it.copy(state = TransferState.FAILED, errorMessage = t.message)
+                    if (cancelFlag.get()) it.copy(state = TransferState.CANCELLED, errorMessage = null)
+                    else it.copy(state = TransferState.FAILED, errorMessage = SshConnectionEngine.formatConnectionError(t))
                 }
             }
         }
@@ -799,7 +813,7 @@ class TerminalSessionManager(
                 _activeTunnels.update { it + (rule.id to true) }
             } catch (t: Throwable) {
                 withContext(Dispatchers.Main) {
-                    onError(t.message ?: "Failed to start tunnel")
+                    onError(SshConnectionEngine.formatConnectionError(t))
                 }
             }
         }

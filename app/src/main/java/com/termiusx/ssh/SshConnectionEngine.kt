@@ -189,40 +189,17 @@ object SshConnectionEngine {
             }
         }
 
-        session.setConfig("StrictHostKeyChecking", "no")
         session.setConfig("PreferredAuthentications", "publickey,keyboard-interactive,password")
+        session.setConfig("StrictHostKeyChecking", "yes")
         session.serverAliveInterval = (config.host.keepAliveSeconds.coerceAtLeast(10)) * 1000
         session.serverAliveCountMax = 3
 
-        // Custom TOFU HostKey checking + KeyboardInteractive fallback
-        val knownHostRepoCheck = repository.findKnownHost(config.host.address.trim(), config.effectivePort)
-        session.hostKeyRepository = object : com.jcraft.jsch.HostKeyRepository {
-            override fun check(host: String?, key: ByteArray?): Int {
-                if (key == null) return com.jcraft.jsch.HostKeyRepository.NOT_INCLUDED
-                val incomingFp = computeFingerprint(key)
-                if (knownHostRepoCheck == null) return com.jcraft.jsch.HostKeyRepository.NOT_INCLUDED
-                return if (knownHostRepoCheck.fingerprintSha256 == incomingFp) {
-                    com.jcraft.jsch.HostKeyRepository.OK
-                } else {
-                    com.jcraft.jsch.HostKeyRepository.CHANGED
-                }
-            }
-
-            override fun add(hostkey: com.jcraft.jsch.HostKey?, ui: UserInfo?) = Unit
-            override fun remove(host: String?, type: String?) = Unit
-            override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
-            override fun getKnownHostsRepositoryID(): String = "termivault_room"
-            override fun getHostKey(): Array<com.jcraft.jsch.HostKey> = emptyArray()
-            override fun getHostKey(host: String?, type: String?): Array<com.jcraft.jsch.HostKey> = emptyArray()
-        }
-
-        // First establish socket & verify host key via TOFU if needed
         session.userInfo = object : UserInfo, UIKeyboardInteractive {
             override fun getPassphrase(): String = config.decryptedPassphrase
             override fun getPassword(): String = config.effectivePassword
             override fun promptPassword(message: String?): Boolean = config.effectivePassword.isNotEmpty()
             override fun promptPassphrase(message: String?): Boolean = config.decryptedPassphrase.isNotEmpty()
-            override fun promptYesNo(message: String?): Boolean = true
+            override fun promptYesNo(message: String?): Boolean = false
             override fun showMessage(message: String?) = Unit
             override fun promptKeyboardInteractive(
                 destination: String?,
@@ -231,14 +208,11 @@ object SshConnectionEngine {
                 prompt: Array<out String>?,
                 echo: BooleanArray?
             ): Array<String>? {
-                if (prompt == null) return null
+                if (prompt == null || config.effectivePassword.isEmpty()) return null
                 return Array(prompt.size) { config.effectivePassword }
             }
         }
 
-        // Enable StrictHostKeyChecking=ask ONLY after registering custom HostKeyRepository,
-        // or inspect session.hostKey right after handshake! To enforce strict TOFU before shell/auth:
-        session.setConfig("StrictHostKeyChecking", "ask")
         session.hostKeyRepository = object : com.jcraft.jsch.HostKeyRepository {
             override fun check(host: String?, key: ByteArray?): Int {
                 if (key == null) return com.jcraft.jsch.HostKeyRepository.NOT_INCLUDED
@@ -338,29 +312,28 @@ object SshConnectionEngine {
             fallbackThemeId = fallbackThemeId,
             onVerifyHostKey = onVerifyHostKey
         )
-        val channel = primary.openChannel("shell") as ChannelShell
-        channel.setPty(true)
-        channel.setPtyType("xterm-256color", cols, rows, cols * 16, rows * 32)
-        channel.setAgentForwarding(config.host.agentForwarding)
-        config.effectiveEnvVars.forEach { (k, v) ->
-            runCatching { channel.setEnv(k, v) }
+        val channel = try {
+            val ch = primary.openChannel("shell") as ChannelShell
+            ch.setPty(true)
+            ch.setPtyType("xterm-256color", cols.coerceAtLeast(20), rows.coerceAtLeast(8), cols * 16, rows * 32)
+            ch.setAgentForwarding(config.host.agentForwarding)
+            config.effectiveEnvVars.forEach { (k, v) ->
+                val cleanKey = k.replace("[^A-Za-z0-9_]".toRegex(), "")
+                if (cleanKey.isNotEmpty()) {
+                    runCatching { ch.setEnv(cleanKey, v) }
+                }
+            }
+            ch.connect(10_000)
+            ch
+        } catch (t: Throwable) {
+            chain.asReversed().forEach { runCatching { it.disconnect() } }
+            throw t
         }
-        channel.connect(10_000)
 
-        // Inject fallback export statements and optional startup snippet cleanly
-        val out = channel.outputStream
-        if (config.effectiveEnvVars.isNotEmpty()) {
-            val exports = config.effectiveEnvVars.entries.joinToString("; ") { (k, v) ->
-                "export ${k.replace("[^A-Za-z0-9_]".toRegex(), "")}='${v.replace("'", "'\\''")}'"
-            }
-            if (exports.isNotBlank()) {
-                out.write("$exports\n".toByteArray(Charsets.UTF_8))
-                out.flush()
-            }
-        }
         config.effectiveStartupSnippet?.let { snippet ->
             val cmd = snippet.command.trimEnd()
             if (cmd.isNotEmpty()) {
+                val out = channel.outputStream
                 out.write("$cmd\n".toByteArray(Charsets.UTF_8))
                 out.flush()
             }
@@ -410,5 +383,25 @@ object SshConnectionEngine {
             } else "ssh-key"
         }.getOrDefault("ssh-key")
         return header
+    }
+
+    fun formatConnectionError(t: Throwable): String {
+        val raw = t.message.orEmpty()
+        val causeMsg = t.cause?.message.orEmpty()
+        val combined = "$raw $causeMsg".lowercase()
+        return when {
+            t is java.net.UnknownHostException || "unknownhost" in combined ->
+                "Cannot resolve hostname. Check server address and DNS."
+            t is java.net.SocketTimeoutException || "timeout" in combined || "timed out" in combined ->
+                "Connection timed out. Verify host IP, port, and firewall."
+            t is java.net.ConnectException || "connection refused" in combined ->
+                "Connection refused by remote host."
+            "auth fail" in combined || "userauth" in combined ->
+                "Authentication failed. Verify username, password, or SSH key."
+            "reject hostkey" in combined || "hostkey has been changed" in combined || "host key" in combined ->
+                "Host key verification rejected."
+            raw.isNotBlank() -> raw
+            else -> "Connection failed"
+        }
     }
 }
