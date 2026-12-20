@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.OpenWith
@@ -56,6 +57,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -67,10 +69,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.IntOffset
@@ -135,7 +142,9 @@ fun TerminalCanvasView(
 
     // Hidden input proxy for IME soft keyboard & hardware keyboard
     val sentinel = "\u200B"
-    var proxyText by remember { mutableStateOf(sentinel) }
+    var proxyField by remember {
+        mutableStateOf(TextFieldValue(text = sentinel, selection = TextRange(sentinel.length)))
+    }
 
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -145,12 +154,18 @@ fun TerminalCanvasView(
     val isNearBottom by remember(allLines.size) {
         derivedStateOf {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            allLines.isEmpty() || lastVisible >= (allLines.size - 4).coerceAtLeast(0)
+            allLines.isEmpty() || lastVisible >= (allLines.size - 5).coerceAtLeast(0)
+        }
+    }
+    var stickToBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(isNearBottom, listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            stickToBottom = isNearBottom
         }
     }
 
     LaunchedEffect(snapshot.revision, allLines.size) {
-        if (allLines.isNotEmpty() && isNearBottom) {
+        if (allLines.isNotEmpty() && stickToBottom) {
             listState.scrollToItem((allLines.size - 1).coerceAtLeast(0))
         }
     }
@@ -251,25 +266,41 @@ fun TerminalCanvasView(
 
         LaunchedEffect(cols, rows) {
             onResizePty(cols, rows)
+            if (allLines.isNotEmpty() && stickToBottom) {
+                listState.scrollToItem((allLines.size - 1).coerceAtLeast(0))
+            }
         }
 
         // Hidden IME TextField to capture Android soft & Bluetooth keyboard input
         BasicTextField(
-            value = proxyText,
+            value = proxyField,
             onValueChange = { updated ->
+                val raw = updated.text
                 when {
-                    updated.isEmpty() -> {
+                    raw.length < sentinel.length -> {
                         onSendInput("\u007F") // Backspace
                     }
-                    updated.length > sentinel.length -> {
-                        val typed = updated.removePrefix(sentinel).replace("\n", "\r")
-                        val transformed = applyModifiers(typed, ctrlLatched, altLatched)
-                        onSendInput(transformed)
-                        if (ctrlLatched || altLatched) onConsumeModifiers()
+                    raw != sentinel -> {
+                        val typed = raw.replace(sentinel, "").replace("\n", "\r")
+                        if (typed.isNotEmpty()) {
+                            val transformed = applyModifiers(typed, ctrlLatched, altLatched)
+                            onSendInput(transformed)
+                            if (ctrlLatched || altLatched) onConsumeModifiers()
+                        }
                     }
                 }
-                proxyText = sentinel
+                proxyField = TextFieldValue(
+                    text = sentinel,
+                    selection = TextRange(sentinel.length),
+                    composition = null
+                )
             },
+            keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
+                capitalization = KeyboardCapitalization.None,
+                keyboardType = KeyboardType.Ascii,
+                imeAction = ImeAction.Default
+            ),
             cursorBrush = SolidColor(Color.Transparent),
             textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
             modifier = Modifier
@@ -316,6 +347,9 @@ fun TerminalCanvasView(
             }
         }
 
+        val hudSurface = lerp(colorScheme.background, colorScheme.foreground, 0.14f).copy(alpha = 0.94f)
+        val hudAccent = colorScheme.cursor
+
         // Termius Gesture Trackpad HUD overlay
         AnimatedVisibility(
             visible = trackpadActive,
@@ -327,25 +361,22 @@ fun TerminalCanvasView(
         ) {
             Row(
                 modifier = Modifier
-                    .background(
-                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                        RoundedCornerShape(20.dp)
-                    )
-                    .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(20.dp))
+                    .background(hudSurface, RoundedCornerShape(20.dp))
+                    .border(1.dp, hudAccent.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
                     .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Filled.OpenWith,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = hudAccent,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = "Cursor Trackpad • ${trackpadGear}x",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = colorScheme.foreground
                 )
             }
         }
@@ -360,15 +391,17 @@ fun TerminalCanvasView(
         ) {
             Surface(
                 onClick = {
+                    stickToBottom = true
                     scope.launch {
                         if (allLines.isNotEmpty()) {
                             listState.animateScrollToItem(allLines.size - 1)
                         }
                     }
                 },
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                color = hudSurface,
+                contentColor = colorScheme.foreground,
                 shape = CircleShape,
+                border = androidx.compose.foundation.BorderStroke(1.dp, hudAccent.copy(alpha = 0.45f)),
                 shadowElevation = 4.dp
             ) {
                 Row(
@@ -378,10 +411,16 @@ fun TerminalCanvasView(
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,
                         contentDescription = "Jump to bottom",
+                        tint = hudAccent,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("Latest", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Latest",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.foreground
+                    )
                 }
             }
         }
