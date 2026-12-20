@@ -23,13 +23,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -81,6 +86,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -134,9 +140,11 @@ class MainActivity : FragmentActivity() {
                 AppThemeMode.LIGHT -> false
                 AppThemeMode.SYSTEM -> systemDark
             }
+            var terminalDarkBarOverride by remember { mutableStateOf<Boolean?>(null) }
+            val resolvedDarkBars = terminalDarkBarOverride ?: effectiveDark
 
-            LaunchedEffect(effectiveDark) {
-                val style = if (effectiveDark) {
+            LaunchedEffect(resolvedDarkBars) {
+                val style = if (resolvedDarkBars) {
                     SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                 } else {
                     SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
@@ -194,6 +202,7 @@ class MainActivity : FragmentActivity() {
                         biometricError = biometricError,
                         splashActive = showSplash,
                         onRequestUnlock = { launchBiometricPrompt() },
+                        onTerminalDarkBarOverride = { terminalDarkBarOverride = it },
                         onScreenPrivacyChanged = { enabled ->
                             if (enabled) {
                                 window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -219,6 +228,7 @@ private fun TermiVaultAppRoot(
     biometricError: String?,
     splashActive: Boolean,
     onRequestUnlock: () -> Unit,
+    onTerminalDarkBarOverride: (Boolean?) -> Unit,
     onScreenPrivacyChanged: (Boolean) -> Unit
 ) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -232,6 +242,7 @@ private fun TermiVaultAppRoot(
     val knownHosts by viewModel.knownHosts.collectAsStateWithLifecycle()
     val sessionLogs by viewModel.sessionLogs.collectAsStateWithLifecycle()
     val terminalTabs by viewModel.sessionManager.terminalTabs.collectAsStateWithLifecycle()
+    val activeTerminalTabId by viewModel.sessionManager.activeTerminalTabId.collectAsStateWithLifecycle()
     val sftpTabs by viewModel.sessionManager.sftpTabs.collectAsStateWithLifecycle()
     val hostKeyPrompt by viewModel.sessionManager.hostKeyPrompt.collectAsStateWithLifecycle()
 
@@ -245,6 +256,17 @@ private fun TermiVaultAppRoot(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isActiveTerminalScreen = currentDestination == MainDestination.TERMINAL && terminalTabs.isNotEmpty()
+    val activeTermTab = terminalTabs.firstOrNull { it.id == activeTerminalTabId } ?: terminalTabs.lastOrNull()
+    val activeTermScheme = com.termiusx.ui.theme.TerminalThemes.byId(activeTermTab?.themeId ?: prefs.defaultThemeId)
+
+    LaunchedEffect(isActiveTerminalScreen, activeTermScheme.id) {
+        if (isActiveTerminalScreen) {
+            onTerminalDarkBarOverride(activeTermScheme.background.luminance() < 0.5f)
+        } else {
+            onTerminalDarkBarOverride(null)
+        }
+    }
 
     LaunchedEffect(prefs.biometricLockEnabled, deviceSupportsAuth) {
         viewModel.evaluateInitialLock(prefs.biometricLockEnabled, deviceSupportsAuth)
@@ -506,20 +528,37 @@ private fun TermiVaultAppRoot(
                 }
             }
         ) {
+            val chromeInsets = if (isActiveTerminalScreen) {
+                WindowInsets(0)
+            } else {
+                WindowInsets.systemBars.union(WindowInsets.displayCutout)
+            }
             if (isExpanded) {
                 Scaffold(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    contentWindowInsets = WindowInsets.safeDrawing,
-                    snackbarHost = { SnackbarHost(snackbarHostState) }
+                    containerColor = if (isActiveTerminalScreen) activeTermScheme.background else MaterialTheme.colorScheme.background,
+                    contentWindowInsets = chromeInsets,
+                    snackbarHost = {
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier.imePadding()
+                        )
+                    }
                 ) { innerPadding ->
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
+                            .consumeWindowInsets(innerPadding)
                     ) {
                         NavigationRail(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxHeight()
+                            modifier = if (isActiveTerminalScreen) {
+                                Modifier
+                                    .fillMaxHeight()
+                                    .systemBarsPadding()
+                            } else {
+                                Modifier.fillMaxHeight()
+                            }
                         ) {
                             MainDestination.entries.forEach { dest ->
                                 val selected = currentDestination == dest
@@ -549,14 +588,15 @@ private fun TermiVaultAppRoot(
                     }
                 }
             } else {
-                val hideDockForActiveTerminal = currentDestination == MainDestination.TERMINAL && terminalTabs.isNotEmpty()
                 Scaffold(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    contentWindowInsets = WindowInsets.safeDrawing,
+                    containerColor = if (isActiveTerminalScreen) activeTermScheme.background else MaterialTheme.colorScheme.background,
+                    contentWindowInsets = chromeInsets,
                     snackbarHost = {
                         SnackbarHost(
                             hostState = snackbarHostState,
-                            modifier = Modifier.padding(bottom = if (hideDockForActiveTerminal) 16.dp else 88.dp)
+                            modifier = Modifier
+                                .imePadding()
+                                .padding(bottom = if (isActiveTerminalScreen) 108.dp else 88.dp)
                         )
                     }
                 ) { innerPadding ->
@@ -564,6 +604,7 @@ private fun TermiVaultAppRoot(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
+                            .consumeWindowInsets(innerPadding)
                     ) {
                         DestinationContent(
                             destination = currentDestination,
@@ -575,7 +616,7 @@ private fun TermiVaultAppRoot(
                         )
 
                         // Floating Pill Navigation Dock — tucks away on active terminal sessions
-                        if (!hideDockForActiveTerminal) {
+                        if (!isActiveTerminalScreen) {
                             FloatingPillNavDock(
                                 currentDestination = currentDestination,
                                 terminalCount = terminalTabs.size,

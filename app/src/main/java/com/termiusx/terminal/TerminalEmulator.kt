@@ -145,13 +145,28 @@ class TerminalEmulator(
         val targetRows = newRows.coerceIn(8, 120)
         if (targetCols == cols && targetRows == rows) return
 
-        mainBuffer = resizeGrid(mainBuffer, targetRows, targetCols)
-        altBuffer = resizeGrid(altBuffer, targetRows, targetCols)
+        var shiftUp = 0
+        if (!useAltBuffer && targetRows < rows && cursorRow >= targetRows) {
+            shiftUp = cursorRow - targetRows + 1
+            for (r in 0 until shiftUp) {
+                val evicted = TerminalLineSnapshot(
+                    nextLineId++,
+                    mainBuffer[r].take(targetCols)
+                )
+                scrollbackLines.addLast(evicted)
+                while (scrollbackLines.size > maxScrollback) {
+                    scrollbackLines.removeFirst()
+                }
+            }
+        }
+
+        mainBuffer = resizeGrid(mainBuffer, targetRows, targetCols, shiftUp)
+        altBuffer = resizeGrid(altBuffer, targetRows, targetCols, 0)
         cols = targetCols
         rows = targetRows
         scrollTop = 0
         scrollBottom = rows - 1
-        cursorRow = cursorRow.coerceIn(0, rows - 1)
+        cursorRow = (cursorRow - shiftUp).coerceIn(0, rows - 1)
         cursorCol = cursorCol.coerceIn(0, cols - 1)
         pendingWrap = false
         emitSnapshot()
@@ -160,14 +175,17 @@ class TerminalEmulator(
     private fun resizeGrid(
         old: Array<Array<TerminalCell>>,
         newRows: Int,
-        newCols: Int
+        newCols: Int,
+        rowOffset: Int = 0
     ): Array<Array<TerminalCell>> {
         val next = createGrid(newRows, newCols)
-        val copyRows = minOf(old.size, newRows)
+        val availableRows = (old.size - rowOffset).coerceAtLeast(0)
+        val copyRows = minOf(availableRows, newRows)
         for (r in 0 until copyRows) {
-            val copyCols = minOf(old[r].size, newCols)
+            val srcRow = old[r + rowOffset]
+            val copyCols = minOf(srcRow.size, newCols)
             for (c in 0 until copyCols) {
-                next[r][c] = old[r][c]
+                next[r][c] = srcRow[c]
             }
         }
         return next
