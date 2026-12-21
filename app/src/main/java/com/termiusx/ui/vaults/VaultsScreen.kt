@@ -597,6 +597,7 @@ fun VaultsScreen(
                         hosts = hosts,
                         groups = groups,
                         activeTerminalTabs = activeTerminalTabs,
+                        getEmulator = { tabId -> viewModel.sessionManager.getEmulator(tabId) },
                         recentConnections = recentConnections,
                         searchQuery = searchQuery,
                         selectedTag = selectedTag,
@@ -923,6 +924,7 @@ private fun HostsSection(
     hosts: List<HostEntity>,
     groups: List<HostGroupEntity>,
     activeTerminalTabs: List<TerminalTabState>,
+    getEmulator: (String) -> com.termiusx.terminal.TerminalEmulator?,
     recentConnections: List<RecentConnectionEntity>,
     searchQuery: String,
     selectedTag: String?,
@@ -1042,61 +1044,101 @@ private fun HostsSection(
                                     SessionStatus.ERROR -> MaterialTheme.colorScheme.error
                                     SessionStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                                 }
+                                val emulator = getEmulator(tab.id)
+                                val snap = emulator?.snapshot?.collectAsStateWithLifecycle()?.value
+                                val previewScheme = com.termiusx.ui.theme.TerminalThemes.byId(tab.themeId)
+                                val previewLines = remember(snap?.revision) {
+                                    if (snap == null) emptyList()
+                                    else {
+                                        val src = if (snap.isAlternateScreen) snap.screen else (snap.scrollback + snap.screen)
+                                        src.map { it.plainText().trimEnd() }
+                                            .filter { it.isNotBlank() }
+                                            .takeLast(4)
+                                    }
+                                }
                                 Surface(
                                     onClick = { onResumeActiveTab(tab.id) },
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                    border = BorderStroke(1.dp, dotColor.copy(alpha = 0.45f)),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(1.dp, dotColor.copy(alpha = 0.5f)),
                                     shape = RoundedCornerShape(18.dp),
-                                    modifier = Modifier.testTag("active_session_chip_${tab.id}")
+                                    modifier = Modifier
+                                        .width(210.dp)
+                                        .testTag("active_session_chip_${tab.id}")
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        // Live mini terminal screen preview
                                         Box(
-                                            modifier = Modifier.size(14.dp),
-                                            contentAlignment = Alignment.Center
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(64.dp)
+                                                .background(previewScheme.background)
+                                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                                        ) {
+                                            if (previewLines.isEmpty()) {
+                                                Text(
+                                                    text = if (tab.status == SessionStatus.CONNECTING) "Connecting…" else "$ _",
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontSize = 9.5.sp,
+                                                    lineHeight = 12.sp,
+                                                    color = previewScheme.cursor.copy(alpha = 0.85f),
+                                                    maxLines = 1
+                                                )
+                                            } else {
+                                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                    previewLines.forEach { line ->
+                                                        Text(
+                                                            text = line,
+                                                            fontFamily = JetBrainsMonoFamily,
+                                                            fontSize = 9.sp,
+                                                            lineHeight = 12.sp,
+                                                            color = previewScheme.foreground.copy(alpha = 0.9f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(14.dp)
-                                                    .clip(CircleShape)
-                                                    .background(dotColor.copy(alpha = 0.25f))
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(7.dp)
+                                                    .size(8.dp)
                                                     .clip(CircleShape)
                                                     .background(dotColor)
                                             )
-                                        }
-                                        Column(modifier = Modifier.widthIn(max = 155.dp)) {
-                                            Text(
-                                                text = tab.title,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = tab.subtitle.ifBlank { tab.status.label },
-                                                fontFamily = JetBrainsMonoFamily,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        IconButton(onClick = { onCloseActiveTab(tab.id) }) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Close,
-                                                contentDescription = "Disconnect ${tab.title}",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = tab.title,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = tab.subtitle.ifBlank { tab.status.label },
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            IconButton(onClick = { onCloseActiveTab(tab.id) }) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Disconnect ${tab.title}",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }

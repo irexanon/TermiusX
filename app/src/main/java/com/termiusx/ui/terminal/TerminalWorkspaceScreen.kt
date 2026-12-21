@@ -1,6 +1,7 @@
 package com.termiusx.ui.terminal
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,6 +37,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -78,7 +81,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -96,7 +98,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -105,22 +106,22 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termiusx.data.local.ConnectionProtocol
+import com.termiusx.data.local.HostEntity
 import com.termiusx.data.local.SnippetEntity
 import com.termiusx.ssh.SshConfigParser
 import com.termiusx.terminal.SessionStatus
 import com.termiusx.ui.TermiVaultViewModel
-import com.termiusx.ui.components.EmptyOrFilteredState
 import com.termiusx.ui.components.TerminalAppearanceSheet
 import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.TermiVaultThemeExtras
@@ -147,9 +148,8 @@ fun TerminalWorkspaceScreen(
 
     val extras = TermiVaultThemeExtras
     val clipboard = LocalClipboardManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
-    val focusRequester = remember { FocusRequester() }
+    val terminalController = remember { TerminalViewController() }
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
     var ctrlState by remember { mutableStateOf(ModifierKeyState.OFF) }
@@ -159,6 +159,8 @@ fun TerminalWorkspaceScreen(
     var showHistorySheet by remember { mutableStateOf(false) }
     var showThemeSheet by remember { mutableStateOf(false) }
     var showQuickConnect by remember { mutableStateOf(false) }
+    var quickConnectPrefill by remember { mutableStateOf("") }
+    var inlineCliInput by remember { mutableStateOf("") }
     var showBroadcastPicker by remember { mutableStateOf(false) }
     var broadcastSnippet by remember { mutableStateOf<SnippetEntity?>(null) }
     var pendingVarSnippet by remember { mutableStateOf<Pair<SnippetEntity, List<String>?>?>(null) }
@@ -167,9 +169,7 @@ fun TerminalWorkspaceScreen(
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchCursorIdx by remember { mutableIntStateOf(0) }
-
     var selectionMode by remember { mutableStateOf(false) }
-    var selectedLines by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.lastOrNull()
     val activeEmulator = activeTab?.let { viewModel.sessionManager.getEmulator(it.id) }
@@ -188,9 +188,8 @@ fun TerminalWorkspaceScreen(
 
     LaunchedEffect(activeTab?.id) {
         selectionMode = false
-        selectedLines = emptySet()
         if (activeTab != null) {
-            runCatching { focusRequester.requestFocus() }
+            terminalController.focus()
         }
     }
 
@@ -199,160 +198,251 @@ fun TerminalWorkspaceScreen(
         if (altState == ModifierKeyState.ONE_SHOT) altState = ModifierKeyState.OFF
     }
 
+    fun launchInlineQuickConnect() {
+        val cleaned = inlineCliInput.trim().removePrefix("ssh ").trim()
+        if (cleaned.isNotBlank()) {
+            quickConnectPrefill = cleaned
+            showQuickConnect = true
+        } else {
+            quickConnectPrefill = ""
+            showQuickConnect = true
+        }
+    }
+
     if (activeTab == null || activeEmulator == null) {
-        Box(
+        val quickHosts = remember(hosts) {
+            hosts.sortedWith(
+                compareByDescending<HostEntity> { it.lastConnectedAt ?: 0L }
+                    .thenBy { it.label.lowercase() }
+            ).take(8)
+        }
+
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
         ) {
-            if (hosts.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+            // Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Connections",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Surface(
+                    onClick = {
+                        quickConnectPrefill = ""
+                        showQuickConnect = true
+                    },
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shape = CircleShape,
+                    modifier = Modifier.testTag("term_header_quick_connect")
                 ) {
-                    EmptyOrFilteredState(
-                        icon = Icons.Filled.Terminal,
-                        title = "No Active Sessions",
-                        subtitle = "Connect to a saved server or start an instant SSH / Telnet session with Quick Connect.",
-                        actionLabel = "Quick Connect",
-                        onAction = { showQuickConnect = true },
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    OutlinedButton(
-                        onClick = onNavigateToVaults,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .padding(bottom = 16.dp)
-                            .testTag("term_empty_vaults_btn")
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Open Hosts")
+                        Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "Quick Connect",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
-                    Spacer(Modifier.height(24.dp))
                 }
-            } else {
-                val quickHosts = remember(hosts) {
-                    hosts.sortedWith(
-                        compareByDescending<com.termiusx.data.local.HostEntity> { it.lastConnectedAt ?: 0L }
-                            .thenBy { it.label.lowercase() }
-                    ).take(6)
-                }
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Terminal",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground
+            }
+
+            // Main content area
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (quickHosts.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Terminal,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp)
                             )
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            text = "No active connections",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Type an SSH address below or tap Quick Connect to open a live terminal.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
                             Text(
-                                text = "Jump into a saved server or start a quick session.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Button(
-                                    onClick = { showQuickConnect = true },
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("term_empty_quick_connect_btn")
-                                ) {
-                                    Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Quick Connect")
-                                }
-                                OutlinedButton(
-                                    onClick = onNavigateToVaults,
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("term_empty_vaults_btn")
-                                ) {
-                                    Text("All Hosts")
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = "RECENT HOSTS",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "QUICK LAUNCH",
+                                style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                letterSpacing = 0.8.sp
+                                letterSpacing = 0.8.sp,
+                                modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                             )
                         }
-                    }
-                    items(quickHosts, key = { it.id }) { host ->
-                        Surface(
-                            onClick = { viewModel.connectHost(host) },
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = RoundedCornerShape(18.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        items(quickHosts, key = { it.id }) { host ->
+                            Surface(
+                                onClick = { viewModel.connectHost(host) },
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(18.dp)
                             ) {
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Dns,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = host.label.ifBlank { host.address },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                if (host.username.isNotBlank()) append("${host.username}@")
+                                                append(host.address)
+                                                val p = host.port
+                                                if (p != null && p != 22) append(":$p")
+                                            },
+                                            fontFamily = JetBrainsMonoFamily,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Icon(
-                                        imageVector = Icons.Filled.Dns,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(20.dp)
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = "Connect ${host.label.ifBlank { host.address }}",
+                                        tint = MaterialTheme.colorScheme.primary
                                     )
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = host.label.ifBlank { host.address },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = buildString {
-                                            if (host.username.isNotBlank()) append("${host.username}@")
-                                            append(host.address)
-                                            val p = host.port
-                                            if (p != null && p != 22) append(":$p")
-                                        },
-                                        fontFamily = JetBrainsMonoFamily,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Filled.PlayArrow,
-                                    contentDescription = "Connect ${host.label.ifBlank { host.address }}",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
                             }
                         }
+                    }
+                }
+            }
+
+            // Bottom inline CLI Quick Connect bar (matching modern SSH Connections screen)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Terminal,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    BasicTextField(
+                        value = inlineCliInput,
+                        onValueChange = { inlineCliInput = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { launchInlineQuickConnect() }),
+                        decorationBox = { inner ->
+                            Box(Modifier.fillMaxWidth()) {
+                                if (inlineCliInput.isEmpty()) {
+                                    Text(
+                                        text = "ssh user@hostname -p port…",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("term_cli_quick_connect_input")
+                    )
+                    Button(
+                        onClick = { launchInlineQuickConnect() },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("term_cli_quick_connect_btn")
+                    ) {
+                        Text("Connect", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -387,7 +477,7 @@ fun TerminalWorkspaceScreen(
                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
                 .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
         ) {
-            // Slim Top Session Tab Bar (far from keyboard so typing never hits close-tab)
+            // Slim Top Session Tab Bar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -507,7 +597,10 @@ fun TerminalWorkspaceScreen(
                         contentDescription = "New session tab",
                         tint = controlFg,
                         rippleColor = activeScheme.cursor,
-                        onClick = { showQuickConnect = true },
+                        onClick = {
+                            quickConnectPrefill = ""
+                            showQuickConnect = true
+                        },
                         modifier = Modifier.testTag("btn_new_tab_quick_connect")
                     )
 
@@ -667,56 +760,6 @@ fun TerminalWorkspaceScreen(
                 }
             }
 
-            // Text Selection Action Bar
-            AnimatedVisibility(visible = selectionMode) {
-                Surface(
-                    color = chromeBg,
-                    contentColor = controlFg,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Tap lines to select (${selectedLines.size})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = controlFg,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = {
-                                val snap = activeEmulator.snapshot.value
-                                val combined = if (snap.isAlternateScreen) snap.screen else snap.scrollback + snap.screen
-                                val text = selectedLines.sorted()
-                                    .mapNotNull { combined.getOrNull(it)?.plainText() }
-                                    .joinToString("\n")
-                                if (text.isNotBlank()) {
-                                    clipboard.setText(AnnotatedString(text))
-                                    viewModel.postMessage("Copied ${selectedLines.size} line(s)")
-                                }
-                                selectionMode = false
-                                selectedLines = emptySet()
-                            },
-                            enabled = selectedLines.isNotEmpty()
-                        ) {
-                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Copy")
-                        }
-                        TextButton(onClick = {
-                            selectionMode = false
-                            selectedLines = emptySet()
-                        }) {
-                            Text("Done")
-                        }
-                    }
-                }
-            }
-
             // Inline disconnected / error banner with one-tap reconnect
             AnimatedVisibility(
                 visible = activeTab.status == SessionStatus.ERROR || activeTab.status == SessionStatus.DISCONNECTED
@@ -777,7 +820,7 @@ fun TerminalWorkspaceScreen(
                 }
             }
 
-            // Full-bleed Terminal Viewport
+            // Full-bleed Native Canvas Terminal Viewport
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -786,10 +829,11 @@ fun TerminalWorkspaceScreen(
                 TerminalCanvasView(
                     emulator = activeEmulator,
                     colorScheme = activeScheme,
-                    fontFamily = selectedFontOption.fontFamily,
+                    fontOption = selectedFontOption,
                     fontSizeSp = activeTab.fontSizeSp ?: prefs.terminalFontSizeSp,
                     cursorStyle = prefs.cursorStyle,
                     cursorBlink = prefs.cursorBlink,
+                    hapticEnabled = prefs.hapticFeedback,
                     doubleTapTabEnabled = prefs.doubleTapTabEnabled,
                     pinchZoomEnabled = prefs.pinchZoomEnabled,
                     gestureTrackpadEnabled = prefs.gestureTrackpadEnabled,
@@ -798,10 +842,8 @@ fun TerminalWorkspaceScreen(
                     searchQuery = if (showSearchBar) searchQuery else "",
                     focusedMatchLine = if (showSearchBar) focusedMatchLine?.absoluteLineIndex else null,
                     selectionMode = selectionMode,
-                    selectedLineIndices = selectedLines,
-                    onToggleSelectLine = { idx ->
-                        selectedLines = if (idx in selectedLines) selectedLines - idx else selectedLines + idx
-                    },
+                    onExitSelectionMode = { selectionMode = false },
+                    onCopySelectionToast = { msg -> viewModel.postMessage(msg) },
                     onConsumeOneShotModifiers = { consumeOneShotModifiers() },
                     onSendInput = { input ->
                         viewModel.sessionManager.sendToTerminal(activeTab.id, input)
@@ -821,8 +863,7 @@ fun TerminalWorkspaceScreen(
                     onScaleFontSize = { scaled ->
                         viewModel.setFontSize(scaled)
                     },
-                    focusRequester = focusRequester,
-                    onRequestSoftKeyboard = { keyboardController?.show() }
+                    controller = terminalController
                 )
             }
 
@@ -869,10 +910,9 @@ fun TerminalWorkspaceScreen(
                 },
                 onToggleKeyboard = {
                     if (isImeVisible) {
-                        keyboardController?.hide()
+                        terminalController.hideKeyboard()
                     } else {
-                        runCatching { focusRequester.requestFocus() }
-                        keyboardController?.show()
+                        terminalController.showKeyboard()
                     }
                 }
             )
@@ -969,7 +1009,6 @@ fun TerminalWorkspaceScreen(
                         ) {
                             showToolsSheet = false
                             selectionMode = true
-                            selectedLines = emptySet()
                         }
                     )
                     add(
@@ -1083,8 +1122,7 @@ fun TerminalWorkspaceScreen(
                             testTag = "btn_tools_keyboard"
                         ) {
                             showToolsSheet = false
-                            runCatching { focusRequester.requestFocus() }
-                            keyboardController?.show()
+                            terminalController.showKeyboard()
                         }
                     )
                 }
@@ -1452,8 +1490,11 @@ fun TerminalWorkspaceScreen(
     if (showQuickConnect) {
         QuickConnectDialog(
             keychain = keychain,
+            initialTarget = quickConnectPrefill,
             onDismiss = { showQuickConnect = false },
             onConnect = { target, protocol, pass, keyId, save, lbl ->
+                inlineCliInput = ""
+                quickConnectPrefill = ""
                 viewModel.quickConnect(target, protocol, pass, keyId, save, lbl)
             }
         )
