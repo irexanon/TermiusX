@@ -12,13 +12,19 @@ import com.termiusx.data.local.KeychainEntity
 import com.termiusx.data.local.KeychainEntryType
 import com.termiusx.data.local.KnownHostEntity
 import com.termiusx.data.local.PortForwardEntity
+import com.termiusx.data.local.RecentConnectionEntity
 import com.termiusx.data.local.SessionLogEntity
 import com.termiusx.data.local.SnippetEntity
 import com.termiusx.data.preferences.AppThemeMode
 import com.termiusx.data.preferences.CursorStyle
+import com.termiusx.data.preferences.HardwareKeyAction
+import com.termiusx.data.preferences.HostSortMode
+import com.termiusx.data.preferences.ShakeAction
 import com.termiusx.data.preferences.UserPreferences
 import com.termiusx.data.preferences.UserPreferencesRepository
 import com.termiusx.data.repository.VaultRepository
+import com.termiusx.security.VaultCrypto
+import com.termiusx.ssh.SshConfigParser
 import com.termiusx.ssh.SshKeyAlgorithm
 import com.termiusx.ssh.SshKeyGenerator
 import com.termiusx.terminal.TerminalSessionManager
@@ -77,6 +83,9 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     val sessionLogs: StateFlow<List<SessionLogEntity>> = repository.sessionLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val recentConnections: StateFlow<List<RecentConnectionEntity>> = repository.recentConnections
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _selectedCategory = MutableStateFlow(VaultCategory.HOSTS)
     val selectedCategory: StateFlow<VaultCategory> = _selectedCategory.asStateFlow()
 
@@ -92,13 +101,35 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _pendingQuickConnectSpec = MutableStateFlow<String?>(null)
+    val pendingQuickConnectSpec: StateFlow<String?> = _pendingQuickConnectSpec.asStateFlow()
+
+    private val _pendingShareUri = MutableStateFlow<Uri?>(null)
+    val pendingShareUri: StateFlow<Uri?> = _pendingShareUri.asStateFlow()
+
     private var lastBackgroundTimestamp: Long = 0L
     private var initialLockEvaluated = false
 
-    fun evaluateInitialLock(biometricEnabled: Boolean, deviceSupportsAuth: Boolean) {
+    init {
+        sessionManager.defaultThemeIdProvider = { preferences.value.defaultThemeId }
+        viewModelScope.launch {
+            preferences.collect { prefs ->
+                sessionManager.defaultCompressionEnabled = prefs.defaultCompression
+                sessionManager.autoReconnectOnNetworkChange = prefs.autoReconnectOnNetworkChange
+                sessionManager.defaultScrollbackLines = prefs.scrollbackLines
+            }
+        }
+    }
+
+    override fun onCleared() {
+        sessionManager.shutdown()
+        super.onCleared()
+    }
+
+    fun evaluateInitialLock(biometricEnabled: Boolean, hasPin: Boolean, deviceSupportsAuth: Boolean) {
         if (!initialLockEvaluated) {
             initialLockEvaluated = true
-            _isLocked.value = biometricEnabled && deviceSupportsAuth
+            _isLocked.value = (biometricEnabled && deviceSupportsAuth) || hasPin
         }
     }
 
@@ -108,7 +139,8 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
 
     fun onAppForegrounded(deviceSupportsAuth: Boolean) {
         val prefs = preferences.value
-        if (!prefs.biometricLockEnabled || !deviceSupportsAuth) {
+        val lockConfigured = (prefs.biometricLockEnabled && deviceSupportsAuth) || prefs.appPinHash.isNotBlank()
+        if (!lockConfigured) {
             _isLocked.value = false
             return
         }
@@ -128,6 +160,29 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
 
     fun lockVaultNow() {
         _isLocked.value = true
+    }
+
+    fun verifyPinAndUnlock(pin: String): Boolean {
+        val hash = preferences.value.appPinHash
+        if (hash.isBlank()) return false
+        val ok = VaultCrypto.verifyPin(pin, hash)
+        if (ok) unlockVault()
+        return ok
+    }
+
+    fun setAppPin(pin: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val hash = VaultCrypto.hashPin(pin)
+            prefsRepository.updateAppPinHash(hash)
+            _statusMessage.value = "Vault PIN enabled"
+        }
+    }
+
+    fun clearAppPin() {
+        viewModelScope.launch {
+            prefsRepository.updateAppPinHash("")
+            _statusMessage.value = "Vault PIN removed"
+        }
     }
 
     fun selectCategory(category: VaultCategory) {
@@ -150,15 +205,35 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
         _statusMessage.value = msg
     }
 
+    fun setPendingQuickConnect(spec: String?) {
+        _pendingQuickConnectSpec.value = spec
+    }
+
+    fun setPendingShareUri(uri: Uri?) {
+        _pendingShareUri.value = uri
+    }
+
     // --- Connection Launchers ---
 
     fun connectHost(host: HostEntity): String {
         val prefs = preferences.value
+        val proto = runCatching { ConnectionProtocol.valueOf(host.protocol) }.getOrDefault(ConnectionProtocol.SSH)
+        val user = host.username.ifBlank { "root" }
+        val port = host.port ?: proto.defaultPort
+        val spec = if (proto == ConnectionProtocol.LOCAL) "local" else "$user@${host.address}:$port"
+        viewModelScope.launch {
+            repository.recordRecentConnection(
+                label = host.label.ifBlank { host.address },
+                targetSpec = spec,
+                protocol = proto,
+                hostId = host.id.takeIf { it > 0 }
+            )
+        }
         return sessionManager.openHostSession(host, prefs.defaultThemeId, prefs.autoRecordLogs)
     }
 
-    fun openSftpForHost(host: HostEntity): String {
-        return sessionManager.openSftpSession(host, preferences.value.defaultThemeId)
+    fun openSftpForHost(host: HostEntity, initialPath: String? = null): String {
+        return sessionManager.openSftpSession(host, preferences.value.defaultThemeId, initialPath)
     }
 
     fun quickConnect(
@@ -169,43 +244,13 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
         saveToVault: Boolean,
         label: String
     ): String {
-        val cleaned = targetSpec.trim()
-        val userPart = if (cleaned.contains("@")) cleaned.substringBefore("@") else "root"
-        val hostAndPort = if (cleaned.contains("@")) cleaned.substringAfter("@") else cleaned
-        val (hostAddr, portNum) = when {
-            hostAndPort.startsWith("[") -> {
-                val closeIdx = hostAndPort.indexOf(']')
-                if (closeIdx > 1) {
-                    val addr = hostAndPort.substring(1, closeIdx)
-                    val rest = hostAndPort.substring(closeIdx + 1)
-                    val parsedPort = if (rest.startsWith(":")) {
-                        rest.drop(1).toIntOrNull() ?: protocol.defaultPort
-                    } else {
-                        protocol.defaultPort
-                    }
-                    addr to parsedPort
-                } else {
-                    hostAndPort.trim('[', ']') to protocol.defaultPort
-                }
-            }
-            hostAndPort.count { it == ':' } > 1 -> {
-                // Bare IPv6 address without port
-                hostAndPort to protocol.defaultPort
-            }
-            hostAndPort.contains(":") -> {
-                val addr = hostAndPort.substringBefore(":")
-                val parsedPort = hostAndPort.substringAfter(":").toIntOrNull() ?: protocol.defaultPort
-                addr to parsedPort
-            }
-            else -> hostAndPort to protocol.defaultPort
-        }
-
+        val parsed = SshConfigParser.parseQuickTarget(targetSpec, protocol)
         val entity = HostEntity(
-            label = label.ifBlank { hostAddr },
-            address = hostAddr,
-            port = portNum,
-            protocol = protocol.name,
-            username = userPart,
+            label = label.ifBlank { parsed.address },
+            address = parsed.address,
+            port = parsed.port,
+            protocol = parsed.protocol.name,
+            username = parsed.username,
             keychainId = keychainId
         )
 
@@ -219,10 +264,35 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
         } else {
             val tempHost = entity.copy(
                 encryptedPassword = if (rawPassword.isNotEmpty()) {
-                    com.termiusx.security.VaultCrypto.encrypt(rawPassword)
+                    VaultCrypto.encrypt(rawPassword)
                 } else ""
             )
             return connectHost(tempHost)
+        }
+    }
+
+    fun reconnectFromRecent(recent: RecentConnectionEntity, onOpenTerminal: () -> Unit) {
+        viewModelScope.launch {
+            val existing = recent.hostId?.let { repository.getHostById(it) }
+            if (existing != null) {
+                connectHost(existing)
+                onOpenTerminal()
+            } else {
+                val proto = runCatching { ConnectionProtocol.valueOf(recent.protocol) }.getOrDefault(ConnectionProtocol.SSH)
+                if (proto == ConnectionProtocol.LOCAL) {
+                    sessionManager.openLocalShell(preferences.value.defaultThemeId, preferences.value.autoRecordLogs)
+                    onOpenTerminal()
+                } else {
+                    _pendingQuickConnectSpec.value = recent.targetSpec
+                }
+            }
+        }
+    }
+
+    fun clearRecentConnections() {
+        viewModelScope.launch {
+            repository.clearRecentConnections()
+            _statusMessage.value = "Recent connections cleared"
         }
     }
 
@@ -262,6 +332,26 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun bulkDeleteHosts(ids: List<Long>) {
+        viewModelScope.launch {
+            repository.deleteHostsByIds(ids)
+            _statusMessage.value = "Deleted ${ids.size} host${if (ids.size == 1) "" else "s"}"
+        }
+    }
+
+    fun bulkMoveHostsToGroup(ids: List<Long>, groupId: Long?) {
+        viewModelScope.launch {
+            repository.moveHostsToGroup(ids, groupId)
+            _statusMessage.value = "Moved ${ids.size} host${if (ids.size == 1) "" else "s"}"
+        }
+    }
+
+    fun toggleHostFavorite(host: HostEntity) {
+        viewModelScope.launch {
+            repository.setHostFavorite(host.id, !host.isFavorite)
+        }
+    }
+
     fun duplicateHost(host: HostEntity) {
         viewModelScope.launch {
             val copy = host.copy(
@@ -288,14 +378,20 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
                     comment = label.ifBlank { "vault" },
                     passphrase = passphrase
                 )
+                val entryType = if (algorithm == SshKeyAlgorithm.HARDWARE_ECDSA_256) {
+                    KeychainEntryType.HARDWARE_KEY.name
+                } else {
+                    KeychainEntryType.SSH_KEY.name
+                }
                 repository.saveKeychain(
                     entry = KeychainEntity(
                         label = label.ifBlank { "${algorithm.name} Key" },
-                        entryType = KeychainEntryType.SSH_KEY.name,
+                        entryType = entryType,
                         username = username,
                         algorithm = generated.algorithmLabel,
                         publicKey = generated.publicKeyOpenSsh,
-                        fingerprintSha256 = generated.fingerprintSha256
+                        fingerprintSha256 = generated.fingerprintSha256,
+                        keystoreAlias = generated.keystoreAlias
                     ),
                     rawSecret = generated.privateKeyPem,
                     rawPassphrase = passphrase
@@ -338,6 +434,45 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun updateKeychainMeta(entry: KeychainEntity, newLabel: String, newUsername: String) {
+        viewModelScope.launch {
+            repository.saveKeychain(
+                entry = entry.copy(label = newLabel.ifBlank { entry.label }, username = newUsername),
+                rawSecret = null,
+                rawPassphrase = null
+            )
+            _statusMessage.value = "Updated '${newLabel.ifBlank { entry.label }}'"
+        }
+    }
+
+    fun exportPublicKeyToHost(entry: KeychainEntity, host: HostEntity) {
+        viewModelScope.launch {
+            _statusMessage.value = "Exporting public key to ${host.label.ifBlank { host.address }}..."
+            val result = sessionManager.exportPublicKeyToHost(
+                publicKeyOpenSsh = entry.publicKey,
+                host = host,
+                defaultThemeId = preferences.value.defaultThemeId
+            )
+            result.fold(
+                onSuccess = { msg -> _statusMessage.value = msg },
+                onFailure = { err -> _statusMessage.value = "Key export failed: ${err.message}" }
+            )
+        }
+    }
+
+    fun exportPublicKeyToUri(uri: Uri, publicKeyText: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val out = getApplication<Application>().contentResolver.openOutputStream(uri)
+                    ?: error("Cannot write to selected file")
+                out.use { it.write((publicKeyText.trim() + "\n").toByteArray(Charsets.UTF_8)) }
+                _statusMessage.value = "Public key exported"
+            } catch (t: Throwable) {
+                _statusMessage.value = "Export failed: ${t.message}"
+            }
+        }
+    }
+
     fun savePasswordCredential(label: String, username: String, password: String, existingId: Long = 0) {
         viewModelScope.launch {
             repository.saveKeychain(
@@ -374,6 +509,10 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
             repository.deleteSnippet(snippet)
             _statusMessage.value = "Snippet deleted"
         }
+    }
+
+    fun runSnippetOnHosts(targetHosts: List<HostEntity>, command: String) {
+        sessionManager.runSnippetOnHosts(targetHosts, command, preferences.value.defaultThemeId)
     }
 
     fun savePortForward(rule: PortForwardEntity) {
@@ -428,6 +567,40 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // --- OpenSSH ~/.ssh/config Import & Export ---
+
+    fun importSshConfigFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val inp = getApplication<Application>().contentResolver.openInputStream(uri)
+                    ?: error("Cannot read selected file")
+                val raw = inp.bufferedReader().use { it.readText() }
+                val count = repository.importSshConfig(raw)
+                _statusMessage.value = if (count > 0) {
+                    "Imported $count host${if (count == 1) "" else "s"} from SSH config"
+                } else {
+                    "No new hosts found in SSH config"
+                }
+            } catch (t: Throwable) {
+                _statusMessage.value = "SSH config import failed: ${t.message}"
+            }
+        }
+    }
+
+    fun exportSshConfigToUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val content = repository.exportSshConfig()
+                val out = getApplication<Application>().contentResolver.openOutputStream(uri)
+                    ?: error("Cannot write to selected file")
+                out.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+                _statusMessage.value = "Exported OpenSSH config"
+            } catch (t: Throwable) {
+                _statusMessage.value = "SSH config export failed: ${t.message}"
+            }
+        }
+    }
+
     // --- Encrypted Local Vault Export / Import ---
 
     fun exportVaultToUri(uri: Uri, passphrase: String) {
@@ -466,7 +639,14 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun disconnectAllSessions() {
+        sessionManager.disconnectAll()
+        _statusMessage.value = "All active sessions disconnected"
+    }
+
     // --- Preferences Updates ---
+    fun completeOnboarding() = viewModelScope.launch { prefsRepository.setOnboardingCompleted(true) }
+    fun replayOnboarding() = viewModelScope.launch { prefsRepository.setOnboardingCompleted(false) }
     fun setAppThemeMode(mode: AppThemeMode) = viewModelScope.launch { prefsRepository.updateAppThemeMode(mode) }
     fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateDynamicColor(enabled) }
     fun setDefaultTheme(themeId: String) = viewModelScope.launch { prefsRepository.updateTheme(themeId) }
@@ -476,14 +656,29 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     fun setCursorBlink(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateCursorBlink(enabled) }
     fun setHapticFeedback(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateHapticFeedback(enabled) }
     fun setAudibleBell(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateAudibleBell(enabled) }
+    fun setBellVibration(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateBellVibration(enabled) }
+    fun setKeepScreenOn(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateKeepScreenOn(enabled) }
+    fun setScrollbackLines(lines: Int) = viewModelScope.launch { prefsRepository.updateScrollbackLines(lines) }
     fun setBiometricLock(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateBiometricLock(enabled) }
     fun setAutoLockSeconds(sec: Int) = viewModelScope.launch { prefsRepository.updateAutoLockSeconds(sec) }
     fun setScreenPrivacy(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateScreenPrivacy(enabled) }
+    fun allowScreenshotsForMinutes(minutes: Int) = viewModelScope.launch {
+        val until = System.currentTimeMillis() + minutes * 60_000L
+        prefsRepository.allowScreenshotsTemporarily(until)
+        _statusMessage.value = "Screenshots allowed for $minutes min"
+    }
     fun setAutoRecordLogs(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateAutoRecordLogs(enabled) }
     fun setDoubleTapTab(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateDoubleTapTab(enabled) }
     fun setPinchZoom(enabled: Boolean) = viewModelScope.launch { prefsRepository.updatePinchZoom(enabled) }
     fun setGestureTrackpad(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateGestureTrackpad(enabled) }
     fun setHostsGridView(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateHostsGridView(enabled) }
+    fun setHostSortMode(mode: HostSortMode) = viewModelScope.launch { prefsRepository.updateHostSortMode(mode) }
+    fun setVolumeUpAction(action: HardwareKeyAction) = viewModelScope.launch { prefsRepository.updateVolumeUpAction(action) }
+    fun setVolumeDownAction(action: HardwareKeyAction) = viewModelScope.launch { prefsRepository.updateVolumeDownAction(action) }
+    fun setShakeAction(action: ShakeAction) = viewModelScope.launch { prefsRepository.updateShakeAction(action) }
+    fun setCustomExtraKeys(raw: String) = viewModelScope.launch { prefsRepository.updateCustomExtraKeys(raw) }
+    fun setDefaultCompression(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateDefaultCompression(enabled) }
+    fun setAutoReconnectOnNetworkChange(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateAutoReconnectOnNetworkChange(enabled) }
     fun resetPreferences() = viewModelScope.launch {
         prefsRepository.resetAllPreferences()
         _statusMessage.value = "Preferences reset to defaults"

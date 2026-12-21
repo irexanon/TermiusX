@@ -1,9 +1,21 @@
 package com.termiusx
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -13,6 +25,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -50,6 +63,7 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DrawerValue
@@ -71,6 +85,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -86,6 +101,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -99,18 +115,28 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.termiusx.data.local.ConnectionProtocol
 import com.termiusx.data.preferences.AppThemeMode
+import com.termiusx.data.preferences.HardwareKeyAction
+import com.termiusx.data.preferences.ShakeAction
+import com.termiusx.ssh.SshConfigParser
 import com.termiusx.ui.MainDestination
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.VaultCategory
+import com.termiusx.ui.onboarding.WelcomeOnboardingScreen
 import com.termiusx.ui.security.BiometricLockOverlay
 import com.termiusx.ui.security.HostKeyVerificationDialog
+import com.termiusx.ui.security.KeyboardInteractiveDialog
 import com.termiusx.ui.settings.SettingsScreen
 import com.termiusx.ui.sftp.SftpScreen
 import com.termiusx.ui.terminal.TerminalWorkspaceScreen
+import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.TermiVaultTheme
 import com.termiusx.ui.vaults.VaultsScreen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.sqrt
 
 class MainActivity : FragmentActivity() {
 
@@ -118,8 +144,12 @@ class MainActivity : FragmentActivity() {
         BiometricManager.Authenticators.BIOMETRIC_WEAK or
         BiometricManager.Authenticators.DEVICE_CREDENTIAL
 
+    private val latestIntent = MutableStateFlow<Intent?>(null)
+    private var volumeKeyHandler: ((Int) -> Boolean)? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        latestIntent.value = intent
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -128,6 +158,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             val viewModel: TermiVaultViewModel = viewModel()
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+            val incomingIntent by latestIntent.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
             val effectiveDark = when (prefs.appThemeMode) {
                 AppThemeMode.DARK -> true
@@ -157,7 +188,7 @@ class MainActivity : FragmentActivity() {
 
                 fun launchBiometricPrompt() {
                     if (!deviceSupportsAuth) {
-                        viewModel.unlockVault()
+                        if (prefs.appPinHash.isBlank()) viewModel.unlockVault()
                         return
                     }
                     biometricError = null
@@ -195,6 +226,8 @@ class MainActivity : FragmentActivity() {
                 Box(modifier = Modifier.fillMaxSize()) {
                     TermiVaultAppRoot(
                         viewModel = viewModel,
+                        incomingIntent = incomingIntent,
+                        onConsumeIntent = { latestIntent.value = null },
                         deviceSupportsAuth = deviceSupportsAuth,
                         biometricError = biometricError,
                         onRequestUnlock = { launchBiometricPrompt() },
@@ -205,23 +238,51 @@ class MainActivity : FragmentActivity() {
                             } else {
                                 window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                             }
-                        }
+                        },
+                        onKeepScreenOnChanged = { enabled ->
+                            if (enabled) {
+                                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            } else {
+                                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            }
+                        },
+                        onRegisterVolumeHandler = { handler -> volumeKeyHandler = handler }
                     )
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        latestIntent.value = intent
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (volumeKeyHandler?.invoke(keyCode) == true) {
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 }
 
 @Composable
 private fun TermiVaultAppRoot(
     viewModel: TermiVaultViewModel,
+    incomingIntent: Intent?,
+    onConsumeIntent: () -> Unit,
     deviceSupportsAuth: Boolean,
     biometricError: String?,
     onRequestUnlock: () -> Unit,
     onTerminalDarkBarOverride: (Boolean?) -> Unit,
-    onScreenPrivacyChanged: (Boolean) -> Unit
+    onScreenPrivacyChanged: (Boolean) -> Unit,
+    onKeepScreenOnChanged: (Boolean) -> Unit,
+    onRegisterVolumeHandler: (((Int) -> Boolean)?) -> Unit
 ) {
+    val context = LocalContext.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
@@ -232,10 +293,12 @@ private fun TermiVaultAppRoot(
     val snippets by viewModel.snippets.collectAsStateWithLifecycle()
     val knownHosts by viewModel.knownHosts.collectAsStateWithLifecycle()
     val sessionLogs by viewModel.sessionLogs.collectAsStateWithLifecycle()
+    val pendingShareUri by viewModel.pendingShareUri.collectAsStateWithLifecycle()
     val terminalTabs by viewModel.sessionManager.terminalTabs.collectAsStateWithLifecycle()
     val activeTerminalTabId by viewModel.sessionManager.activeTerminalTabId.collectAsStateWithLifecycle()
     val sftpTabs by viewModel.sessionManager.sftpTabs.collectAsStateWithLifecycle()
     val hostKeyPrompt by viewModel.sessionManager.hostKeyPrompt.collectAsStateWithLifecycle()
+    val kbiPrompt by viewModel.sessionManager.keyboardInteractivePrompt.collectAsStateWithLifecycle()
 
     val appName = stringResource(R.string.app_name)
     var currentDestinationName by rememberSaveable { mutableStateOf(MainDestination.VAULTS.name) }
@@ -251,6 +314,44 @@ private fun TermiVaultAppRoot(
     val activeTermTab = terminalTabs.firstOrNull { it.id == activeTerminalTabId } ?: terminalTabs.lastOrNull()
     val activeTermScheme = com.termiusx.ui.theme.TerminalThemes.byId(activeTermTab?.themeId ?: prefs.defaultThemeId)
 
+    // Process deep links (ssh://, telnet://), launcher shortcuts, and Share-to-SFTP intents
+    LaunchedEffect(incomingIntent) {
+        val intent = incomingIntent ?: return@LaunchedEffect
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                intent.data?.let { uri ->
+                    SshConfigParser.parseDeepLinkUri(uri)?.let { parsed ->
+                        val spec = "${parsed.username}@${parsed.address}:${parsed.port}"
+                        viewModel.setPendingQuickConnect(spec)
+                        viewModel.selectCategory(VaultCategory.HOSTS)
+                        navigateTo(MainDestination.VAULTS)
+                    }
+                }
+            }
+            Intent.ACTION_SEND -> {
+                val sharedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (sharedUri != null) {
+                    viewModel.setPendingShareUri(sharedUri)
+                }
+            }
+            "com.termiusx.ACTION_QUICK_CONNECT" -> {
+                viewModel.selectCategory(VaultCategory.HOSTS)
+                viewModel.setPendingQuickConnect("")
+                navigateTo(MainDestination.VAULTS)
+            }
+            "com.termiusx.ACTION_LOCAL_SHELL" -> {
+                viewModel.sessionManager.openLocalShell(prefs.defaultThemeId, prefs.autoRecordLogs)
+                navigateTo(MainDestination.TERMINAL)
+            }
+        }
+        onConsumeIntent()
+    }
+
     LaunchedEffect(isActiveTerminalScreen, activeTermScheme.id) {
         if (isActiveTerminalScreen) {
             onTerminalDarkBarOverride(activeTermScheme.background.luminance() < 0.5f)
@@ -259,21 +360,55 @@ private fun TermiVaultAppRoot(
         }
     }
 
-    LaunchedEffect(prefs.biometricLockEnabled, deviceSupportsAuth) {
-        viewModel.evaluateInitialLock(prefs.biometricLockEnabled, deviceSupportsAuth)
+    LaunchedEffect(prefs.keepScreenOn, isActiveTerminalScreen) {
+        onKeepScreenOnChanged(prefs.keepScreenOn && isActiveTerminalScreen)
     }
 
-    LaunchedEffect(prefs.screenPrivacyEnabled) {
-        onScreenPrivacyChanged(prefs.screenPrivacyEnabled)
+    LaunchedEffect(prefs.biometricLockEnabled, prefs.appPinHash, deviceSupportsAuth) {
+        viewModel.evaluateInitialLock(prefs.biometricLockEnabled, prefs.appPinHash.isNotBlank(), deviceSupportsAuth)
     }
 
-    DisposableEffect(prefs.audibleBell) {
+    // FLAG_SECURE with timed temporary screenshot allow window
+    LaunchedEffect(prefs.screenPrivacyEnabled, prefs.screenshotAllowUntilMs) {
+        if (!prefs.screenPrivacyEnabled) {
+            onScreenPrivacyChanged(false)
+        } else {
+            val remaining = prefs.screenshotAllowUntilMs - System.currentTimeMillis()
+            if (remaining > 0L) {
+                onScreenPrivacyChanged(false)
+                delay(remaining)
+                onScreenPrivacyChanged(true)
+            } else {
+                onScreenPrivacyChanged(true)
+            }
+        }
+    }
+
+    // Terminal bell: audible tone + haptic vibration
+    DisposableEffect(prefs.audibleBell, prefs.bellVibration) {
         val generator = if (prefs.audibleBell) {
             runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 60) }.getOrNull()
         } else null
         viewModel.sessionManager.onBellCallback = {
             if (prefs.audibleBell) {
                 runCatching { generator?.startTone(ToneGenerator.TONE_PROP_BEEP, 80) }
+            }
+            if (prefs.bellVibration) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                        vm?.defaultVibrator?.vibrate(VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val vib = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            vib?.vibrate(VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE))
+                        } else {
+                            @Suppress("DEPRECATION")
+                            vib?.vibrate(45)
+                        }
+                    }
+                }
             }
         }
         onDispose {
@@ -282,8 +417,66 @@ private fun TermiVaultAppRoot(
         }
     }
 
+    // Hardware Volume Key remapping while on active terminal
+    DisposableEffect(isActiveTerminalScreen, activeTermTab?.id, prefs.volumeUpAction, prefs.volumeDownAction, prefs.terminalFontSizeSp) {
+        if (!isActiveTerminalScreen || (prefs.volumeUpAction == HardwareKeyAction.NONE && prefs.volumeDownAction == HardwareKeyAction.NONE)) {
+            onRegisterVolumeHandler(null)
+        } else {
+            onRegisterVolumeHandler { keyCode ->
+                val action = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) prefs.volumeUpAction else prefs.volumeDownAction
+                val tabId = activeTermTab?.id ?: return@onRegisterVolumeHandler false
+                when (action) {
+                    HardwareKeyAction.NONE -> false
+                    HardwareKeyAction.ESC -> { viewModel.sessionManager.sendToTerminal(tabId, "\u001B"); true }
+                    HardwareKeyAction.TAB -> { viewModel.sessionManager.sendToTerminal(tabId, "\t"); true }
+                    HardwareKeyAction.CTRL -> { viewModel.sessionManager.sendToTerminal(tabId, "\u0003"); true }
+                    HardwareKeyAction.FONT_UP -> { viewModel.setFontSize((prefs.terminalFontSizeSp + 1f).coerceAtMost(24f)); true }
+                    HardwareKeyAction.FONT_DOWN -> { viewModel.setFontSize((prefs.terminalFontSizeSp - 1f).coerceAtLeast(8f)); true }
+                    HardwareKeyAction.PAGE_UP -> { viewModel.sessionManager.sendToTerminal(tabId, "\u001B[5~"); true }
+                    HardwareKeyAction.PAGE_DOWN -> { viewModel.sessionManager.sendToTerminal(tabId, "\u001B[6~"); true }
+                }
+            }
+        }
+        onDispose { onRegisterVolumeHandler(null) }
+    }
+
+    // Optional Shake Gesture detector while on active terminal
+    DisposableEffect(isActiveTerminalScreen, activeTermTab?.id, prefs.shakeAction) {
+        if (!isActiveTerminalScreen || prefs.shakeAction == ShakeAction.NONE) {
+            onDispose { }
+        } else {
+            val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            var lastShakeMs = 0L
+            val listener = object : SensorEventListener {
+                override fun onSensorChanged(event: SensorEvent) {
+                    val x = event.values[0] / SensorManager.GRAVITY_EARTH
+                    val y = event.values[1] / SensorManager.GRAVITY_EARTH
+                    val z = event.values[2] / SensorManager.GRAVITY_EARTH
+                    val gForce = sqrt(x * x + y * y + z * z)
+                    val now = System.currentTimeMillis()
+                    if (gForce > 2.6f && now - lastShakeMs > 1200L) {
+                        lastShakeMs = now
+                        val tabId = activeTermTab?.id ?: return
+                        when (prefs.shakeAction) {
+                            ShakeAction.CLEAR -> viewModel.sessionManager.sendToTerminal(tabId, "\u000C")
+                            ShakeAction.TOGGLE_BROADCAST -> viewModel.sessionManager.toggleBroadcastModeForAll()
+                            ShakeAction.HIDE_KEYBOARD -> viewModel.postMessage("Shake detected")
+                            ShakeAction.NONE -> Unit
+                        }
+                    }
+                }
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+            if (accel != null) {
+                sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_UI)
+            }
+            onDispose { sm?.unregisterListener(listener) }
+        }
+    }
+
     LaunchedEffect(isLocked) {
-        if (isLocked) {
+        if (isLocked && prefs.biometricLockEnabled && deviceSupportsAuth) {
             onRequestUnlock()
         }
     }
@@ -304,6 +497,25 @@ private fun TermiVaultAppRoot(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (!prefs.hasCompletedOnboarding) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            WelcomeOnboardingScreen(
+                viewModel = viewModel,
+                onFinish = { viewModel.completeOnboarding() }
+            )
+            if (isLocked) {
+                BiometricLockOverlay(
+                    authError = biometricError,
+                    hasPin = prefs.appPinHash.isNotBlank(),
+                    biometricAvailable = prefs.biometricLockEnabled && deviceSupportsAuth,
+                    onUnlockClick = onRequestUnlock,
+                    onVerifyPin = { viewModel.verifyPinAndUnlock(it) }
+                )
+            }
+        }
+        return
     }
 
     if (drawerState.isOpen) {
@@ -343,7 +555,6 @@ private fun TermiVaultAppRoot(
                             .verticalScroll(rememberScrollState())
                             .padding(vertical = 12.dp)
                     ) {
-                        // Branded Vault Header
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -354,7 +565,7 @@ private fun TermiVaultAppRoot(
                                 modifier = Modifier
                                     .size(44.dp)
                                     .clip(RoundedCornerShape(13.dp))
-                                    .background(Color(0xFF0E1422)),
+                                    .background(Color(0xFF081327)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -444,7 +655,7 @@ private fun TermiVaultAppRoot(
                             )
                         }
 
-                        if (prefs.biometricLockEnabled && deviceSupportsAuth) {
+                        if ((prefs.biometricLockEnabled && deviceSupportsAuth) || prefs.appPinHash.isNotBlank()) {
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier.padding(vertical = 10.dp)
@@ -616,6 +827,78 @@ private fun TermiVaultAppRoot(
             }
         }
 
+        // Share-to-SFTP picker dialog
+        pendingShareUri?.let { uri ->
+            val sshHosts = remember(hosts) {
+                hosts.filter { it.protocol == ConnectionProtocol.SSH.name || it.protocol == ConnectionProtocol.RESILIENT_SSH.name }
+            }
+            AlertDialog(
+                onDismissRequest = { viewModel.setPendingShareUri(null) },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(28.dp),
+                title = { Text("Upload Shared File via SFTP", style = MaterialTheme.typography.headlineSmall) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (sftpTabs.isNotEmpty()) {
+                            Text("Active SFTP Sessions", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            sftpTabs.forEach { tab ->
+                                Surface(
+                                    onClick = {
+                                        viewModel.sessionManager.enqueueSftpUpload(tab.id, uri)
+                                        viewModel.setPendingShareUri(null)
+                                        navigateTo(MainDestination.SFTP)
+                                        viewModel.postMessage("Uploading to ${tab.hostLabel}:${tab.currentPath}")
+                                    },
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(tab.hostLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        Text(tab.currentPath, fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                        if (sshHosts.isNotEmpty()) {
+                            Text("Open New SFTP & Upload", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            sshHosts.forEach { host ->
+                                Surface(
+                                    onClick = {
+                                        val tabId = viewModel.openSftpForHost(host)
+                                        viewModel.setPendingShareUri(null)
+                                        navigateTo(MainDestination.SFTP)
+                                        scope.launch {
+                                            delay(1500)
+                                            viewModel.sessionManager.enqueueSftpUpload(tabId, uri)
+                                        }
+                                        viewModel.postMessage("Connecting SFTP to ${host.label.ifBlank { host.address }}…")
+                                    },
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(host.label.ifBlank { host.address }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                        Text("${host.username.ifBlank { "root" }}@${host.address}", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                        if (sftpTabs.isEmpty() && sshHosts.isEmpty()) {
+                            Text("Save an SSH host first to upload files via SFTP.", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.setPendingShareUri(null) }) { Text("Cancel") }
+                }
+            )
+        }
+
         hostKeyPrompt?.let { prompt ->
             HostKeyVerificationDialog(
                 prompt = prompt,
@@ -623,10 +906,21 @@ private fun TermiVaultAppRoot(
             )
         }
 
+        kbiPrompt?.let { prompt ->
+            KeyboardInteractiveDialog(
+                prompt = prompt,
+                onSubmit = { answers -> viewModel.sessionManager.resolveKeyboardInteractivePrompt(answers) },
+                onCancel = { viewModel.sessionManager.resolveKeyboardInteractivePrompt(null) }
+            )
+        }
+
         if (isLocked) {
             BiometricLockOverlay(
                 authError = biometricError,
-                onUnlockClick = onRequestUnlock
+                hasPin = prefs.appPinHash.isNotBlank(),
+                biometricAvailable = prefs.biometricLockEnabled && deviceSupportsAuth,
+                onUnlockClick = onRequestUnlock,
+                onVerifyPin = { viewModel.verifyPinAndUnlock(it) }
             )
         }
     }

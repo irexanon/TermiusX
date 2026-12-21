@@ -325,7 +325,7 @@ fun EmptyOrFilteredState(
 }
 
 /**
- * Authentic Termius-style 3-bar miniature terminal preview card for color scheme selection.
+ * Tactile 3-bar miniature terminal preview card for color scheme selection.
  */
 @Composable
 fun TerminalThemePreviewCard(

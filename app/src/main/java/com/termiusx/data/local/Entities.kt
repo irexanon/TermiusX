@@ -6,14 +6,15 @@ import com.squareup.moshi.JsonClass
 
 enum class ConnectionProtocol(val label: String, val defaultPort: Int) {
     SSH("SSH", 22),
-    RESILIENT_SSH("Mosh-like SSH", 22),
+    RESILIENT_SSH("Resilient SSH", 22),
     TELNET("Telnet", 23),
     LOCAL("Local Shell", 0)
 }
 
 enum class KeychainEntryType {
     SSH_KEY,
-    PASSWORD
+    PASSWORD,
+    HARDWARE_KEY
 }
 
 enum class ProxyType {
@@ -74,7 +75,12 @@ data class HostEntity(
     val notes: String = "",
     val osIcon: String = "linux",
     val lastConnectedAt: Long? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val customColorHex: String = "",
+    val compressionEnabled: Boolean = false,
+    val legacyAlgorithms: Boolean = false,
+    val connectTimeoutSec: Int = 15,
+    val isFavorite: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -89,7 +95,8 @@ data class KeychainEntity(
     val fingerprintSha256: String = "",
     val encryptedSecret: String = "",
     val encryptedPassphrase: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val keystoreAlias: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -114,7 +121,8 @@ data class PortForwardEntity(
     val targetHost: String = "127.0.0.1",
     val targetPort: Int = 80,
     val hostId: Long,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val autoStart: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -141,4 +149,25 @@ data class SessionLogEntity(
     val transcript: String,
     val note: String = "",
     val isBookmarked: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+@Entity(tableName = "command_history")
+data class CommandHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val command: String,
+    val hostId: Long? = null,
+    val usedAt: Long = System.currentTimeMillis(),
+    val useCount: Int = 1
+)
+
+@JsonClass(generateAdapter = true)
+@Entity(tableName = "recent_connections")
+data class RecentConnectionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val label: String,
+    val targetSpec: String,
+    val protocol: String = ConnectionProtocol.SSH.name,
+    val hostId: Long? = null,
+    val connectedAt: Long = System.currentTimeMillis()
 )

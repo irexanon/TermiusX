@@ -22,27 +22,36 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,21 +66,30 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.termiusx.R
 import com.termiusx.ssh.HostKeyVerificationPrompt
+import com.termiusx.ssh.KeyboardInteractivePrompt
 import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.rememberReducedMotion
 
 @Composable
 fun BiometricLockOverlay(
     authError: String?,
-    onUnlockClick: () -> Unit
+    hasPin: Boolean = false,
+    biometricAvailable: Boolean = true,
+    onUnlockClick: () -> Unit,
+    onVerifyPin: (String) -> Boolean = { false }
 ) {
     val appName = stringResource(R.string.app_name)
     val reducedMotion = rememberReducedMotion()
     var appeared by remember { mutableStateOf(false) }
+    var pinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf<String?>(null) }
     val scale by animateFloatAsState(
         targetValue = if (appeared || reducedMotion) 1f else 0.90f,
         animationSpec = if (reducedMotion) tween(0) else spring(
@@ -83,38 +101,49 @@ fun BiometricLockOverlay(
 
     LaunchedEffect(Unit) { appeared = true }
 
+    fun submitPin(code: String) {
+        if (code.length < 4) return
+        if (onVerifyPin(code)) {
+            pinError = null
+            pinInput = ""
+        } else {
+            pinError = "Incorrect Vault PIN. Try again."
+            pinInput = ""
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .systemBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 28.dp, vertical = 32.dp),
+            .padding(horizontal = 28.dp, vertical = 28.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier.widthIn(max = 400.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(100.dp)
+                    .size(94.dp)
                     .scale(scale),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(92.dp)
+                        .size(86.dp)
                         .clip(RoundedCornerShape(26.dp))
-                        .background(Color(0xFF0E1422)),
+                        .background(Color(0xFF081327)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         painter = painterResource(id = R.drawable.ic_splash_mark),
                         contentDescription = appName,
                         tint = Color.Unspecified,
-                        modifier = Modifier.size(64.dp)
+                        modifier = Modifier.size(60.dp)
                     )
                 }
                 Surface(
@@ -123,13 +152,13 @@ fun BiometricLockOverlay(
                     shape = CircleShape,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .size(34.dp)
+                        .size(32.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Filled.Lock,
                             contentDescription = "Locked",
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -143,13 +172,18 @@ fun BiometricLockOverlay(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Authenticate with biometrics or your device PIN to unlock your encrypted SSH keys, hosts, and saved credentials.",
+                text = if (hasPin) {
+                    "Enter your Vault PIN${if (biometricAvailable) " or use biometrics" else ""} to unlock your encrypted SSH keys and hosts."
+                } else {
+                    "Authenticate with biometrics or your device PIN to unlock your encrypted SSH keys, hosts, and saved credentials."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
-            if (!authError.isNullOrBlank()) {
+            val displayedError = pinError ?: authError
+            if (!displayedError.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -167,7 +201,7 @@ fun BiometricLockOverlay(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = authError,
+                            text = displayedError,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
@@ -175,26 +209,126 @@ fun BiometricLockOverlay(
                 }
             }
 
-            Spacer(Modifier.height(4.dp))
+            if (hasPin) {
+                // PIN dots indicator
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                ) {
+                    repeat(6) { idx ->
+                        val filled = idx < pinInput.length
+                        Box(
+                            modifier = Modifier
+                                .size(if (filled) 14.dp else 12.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (filled) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainerHighest
+                                )
+                        )
+                    }
+                }
 
-            Button(
-                onClick = onUnlockClick,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp)
-                    .testTag("btn_unlock_biometric")
-            ) {
-                Icon(Icons.Filled.Fingerprint, contentDescription = null)
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "Unlock $appName",
-                    style = MaterialTheme.typography.labelLarge
+                // Tactile M3 Expressive Numeric Keypad
+                val rows = listOf(
+                    listOf("1", "2", "3"),
+                    listOf("4", "5", "6"),
+                    listOf("7", "8", "9")
                 )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    rows.forEach { rowDigits ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            rowDigits.forEach { digit ->
+                                PinPadButton(label = digit) {
+                                    if (pinInput.length < 6) {
+                                        pinError = null
+                                        pinInput += digit
+                                        if (pinInput.length in 4..6 && onVerifyPin(pinInput)) {
+                                            pinInput = ""
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (biometricAvailable) {
+                            Surface(
+                                onClick = onUnlockClick,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                shape = CircleShape,
+                                modifier = Modifier.size(64.dp).testTag("btn_unlock_biometric")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.Fingerprint, contentDescription = "Unlock with biometrics", modifier = Modifier.size(28.dp))
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.size(64.dp))
+                        }
+                        PinPadButton(label = "0") {
+                            if (pinInput.length < 6) {
+                                pinError = null
+                                pinInput += "0"
+                                if (pinInput.length in 4..6 && onVerifyPin(pinInput)) {
+                                    pinInput = ""
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = { if (pinInput.isNotEmpty()) pinInput = pinInput.dropLast(1) },
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            shape = CircleShape,
+                            modifier = Modifier.size(64.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "Delete digit", modifier = Modifier.size(22.dp))
+                            }
+                        }
+                    }
+                }
+
+                if (pinInput.length >= 4) {
+                    FilledTonalButton(
+                        onClick = { submitPin(pinInput) },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_submit_pin")
+                    ) {
+                        Icon(Icons.Filled.Pin, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Unlock with PIN")
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = onUnlockClick,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .testTag("btn_unlock_biometric")
+                ) {
+                    Icon(Icons.Filled.Fingerprint, contentDescription = null)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "Unlock $appName",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
 
             Text(
@@ -205,6 +339,130 @@ fun BiometricLockOverlay(
             )
         }
     }
+}
+
+@Composable
+private fun PinPadButton(label: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = CircleShape,
+        modifier = Modifier.size(64.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+fun KeyboardInteractiveDialog(
+    prompt: KeyboardInteractivePrompt,
+    onSubmit: (Array<String>) -> Unit,
+    onCancel: () -> Unit
+) {
+    val answers = remember(prompt) {
+        mutableStateListOf<String>().apply {
+            repeat(prompt.prompts.size) { add("") }
+        }
+    }
+    val visibilityOverrides = remember(prompt) {
+        mutableStateListOf<Boolean>().apply {
+            prompt.echoFlags.forEach { add(it) }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.VerifiedUser,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(30.dp)
+            )
+        },
+        title = {
+            Text(
+                text = prompt.title.ifBlank { "Authentication Required" },
+                style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = prompt.hostLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (prompt.instruction.isNotBlank()) {
+                    Text(
+                        text = prompt.instruction,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                prompt.prompts.forEachIndexed { idx, label ->
+                    val isVisible = visibilityOverrides.getOrElse(idx) { false }
+                    val isOtpHint = label.contains("code", ignoreCase = true) ||
+                        label.contains("otp", ignoreCase = true) ||
+                        label.contains("token", ignoreCase = true) ||
+                        label.contains("verification", ignoreCase = true)
+                    OutlinedTextField(
+                        value = answers.getOrElse(idx) { "" },
+                        onValueChange = { if (idx < answers.size) answers[idx] = it },
+                        label = { Text(label.trim().trimEnd(':').ifBlank { "Response ${idx + 1}" }) },
+                        singleLine = true,
+                        visualTransformation = if (isVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (isOtpHint) KeyboardType.NumberPassword else KeyboardType.Text
+                        ),
+                        trailingIcon = {
+                            IconButton(onClick = {
+                                if (idx < visibilityOverrides.size) {
+                                    visibilityOverrides[idx] = !visibilityOverrides[idx]
+                                }
+                            }) {
+                                Icon(
+                                    imageVector = if (isVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (isVisible) "Hide response" else "Show response"
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_kbi_$idx")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmit(answers.toTypedArray()) },
+                shape = CircleShape,
+                modifier = Modifier.testTag("btn_submit_kbi")
+            ) {
+                Text("Verify")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel, shape = CircleShape) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

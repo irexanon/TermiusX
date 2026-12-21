@@ -1,5 +1,7 @@
 package com.termiusx.ui.terminal
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -8,14 +10,16 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,21 +29,27 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -49,7 +59,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -66,7 +75,10 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -81,17 +93,23 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termiusx.data.preferences.CursorStyle
+import com.termiusx.terminal.ArrowDirection
 import com.termiusx.terminal.TerminalEmulator
 import com.termiusx.terminal.TerminalLineSnapshot
 import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.TerminalColorScheme
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val URL_REGEX = Regex("""https?://[^\s<>"'\])]+""", RegexOption.IGNORE_CASE)
 
 @Composable
 fun TerminalCanvasView(
@@ -106,8 +124,14 @@ fun TerminalCanvasView(
     gestureTrackpadEnabled: Boolean,
     ctrlLatched: Boolean,
     altLatched: Boolean,
+    searchQuery: String = "",
+    focusedMatchLine: Int? = null,
+    selectionMode: Boolean = false,
+    selectedLineIndices: Set<Int> = emptySet(),
+    onToggleSelectLine: (Int) -> Unit = {},
     onConsumeModifiers: () -> Unit,
     onSendInput: (String) -> Unit,
+    onSendArrow: (ArrowDirection) -> Unit,
     onResizePty: (cols: Int, rows: Int) -> Unit,
     onScaleFontSize: (Float) -> Unit,
     focusRequester: FocusRequester,
@@ -116,6 +140,8 @@ fun TerminalCanvasView(
 ) {
     val snapshot by emulator.snapshot.collectAsStateWithLifecycle()
     val density = LocalDensity.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val textMeasurer = rememberTextMeasurer()
 
     val charStyle = remember(fontSizeSp, fontFamily) {
@@ -142,8 +168,8 @@ fun TerminalCanvasView(
     var trackpadActive by remember { mutableStateOf(false) }
     var trackpadGear by remember { mutableIntStateOf(1) }
     var currentZoomFont by remember(fontSizeSp) { mutableFloatStateOf(fontSizeSp) }
+    var detectedUrl by remember { mutableStateOf<String?>(null) }
 
-    // Hidden input proxy for IME soft keyboard & hardware keyboard
     val sentinel = "\u200B"
     var proxyField by remember {
         mutableStateOf(TextFieldValue(text = sentinel, selection = TextRange(sentinel.length)))
@@ -167,8 +193,15 @@ fun TerminalCanvasView(
         }
     }
 
+    LaunchedEffect(focusedMatchLine) {
+        if (focusedMatchLine != null && focusedMatchLine in allLines.indices) {
+            stickToBottom = false
+            listState.animateScrollToItem(focusedMatchLine)
+        }
+    }
+
     LaunchedEffect(snapshot.revision, allLines.size) {
-        if (allLines.isNotEmpty() && stickToBottom) {
+        if (allLines.isNotEmpty() && stickToBottom && focusedMatchLine == null) {
             listState.scrollToItem((allLines.size - 1).coerceAtLeast(0))
         }
     }
@@ -184,246 +217,351 @@ fun TerminalCanvasView(
         label = "cursorAlpha"
     )
 
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colorScheme.background)
-            .pointerInput(pinchZoomEnabled) {
-                if (pinchZoomEnabled) {
-                    detectTransformGestures { _, _, zoom, _ ->
-                        if (abs(zoom - 1f) > 0.02f) {
-                            currentZoomFont = (currentZoomFont * zoom).coerceIn(8f, 28f)
-                            onScaleFontSize(currentZoomFont)
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        BoxWithConstraints(
+            modifier = modifier
+                .fillMaxSize()
+                .background(colorScheme.background)
+                .pointerInput(pinchZoomEnabled) {
+                    if (pinchZoomEnabled) {
+                        detectTransformGestures { _, _, zoom, _ ->
+                            if (abs(zoom - 1f) > 0.02f) {
+                                currentZoomFont = (currentZoomFont * zoom).coerceIn(8f, 28f)
+                                onScaleFontSize(currentZoomFont)
+                            }
                         }
                     }
                 }
-            }
-            .pointerInput(doubleTapTabEnabled) {
-                detectTapGestures(
-                    onTap = {
-                        focusRequester.requestFocus()
-                        onRequestSoftKeyboard()
-                    },
-                    onDoubleTap = {
-                        if (doubleTapTabEnabled) {
-                            onSendInput("\t")
-                        }
-                    }
-                )
-            }
-            .pointerInput(gestureTrackpadEnabled) {
-                if (gestureTrackpadEnabled) {
-                    var accX = 0f
-                    var accY = 0f
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = {
-                            trackpadActive = true
-                            trackpadGear = 1
-                            accX = 0f
-                            accY = 0f
+                .pointerInput(doubleTapTabEnabled, selectionMode, snapshot.mouseReportingEnabled, snapshot.sgrMouseMode) {
+                    detectTapGestures(
+                        onTap = { offset ->
+                            if (selectionMode) return@detectTapGestures
+                            if (snapshot.mouseReportingEnabled) {
+                                val padX = with(density) { 8.dp.toPx() }
+                                val padY = with(density) { 4.dp.toPx() }
+                                val col = (((offset.x - padX) / charWidthPx).toInt() + 1).coerceIn(1, snapshot.cols)
+                                val row = (((offset.y - padY) / lineHeightPx).toInt() + 1).coerceIn(1, snapshot.rows)
+                                if (snapshot.sgrMouseMode) {
+                                    onSendInput("\u001B[<0;$col;${row}M\u001B[<0;$col;${row}m")
+                                } else if (col <= 223 && row <= 223) {
+                                    val press = byteArrayOf(0x1B, '['.code.toByte(), 'M'.code.toByte(), 32, (col + 32).toByte(), (row + 32).toByte())
+                                    val rel = byteArrayOf(0x1B, '['.code.toByte(), 'M'.code.toByte(), 35, (col + 32).toByte(), (row + 32).toByte())
+                                    onSendInput(String(press, Charsets.ISO_8859_1) + String(rel, Charsets.ISO_8859_1))
+                                }
+                            } else {
+                                // Check if tapped visible row contains a clickable URL
+                                val padY = with(density) { 4.dp.toPx() }
+                                val approxRowOffset = ((offset.y - padY) / lineHeightPx).toInt().coerceAtLeast(0)
+                                val lineIdx = listState.firstVisibleItemIndex + approxRowOffset
+                                val tappedText = allLines.getOrNull(lineIdx)?.plainText().orEmpty()
+                                val foundUrl = URL_REGEX.find(tappedText)?.value
+                                detectedUrl = foundUrl
+                                focusRequester.requestFocus()
+                                onRequestSoftKeyboard()
+                            }
                         },
-                        onDragEnd = { trackpadActive = false },
-                        onDragCancel = { trackpadActive = false },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            val speed = maxOf(abs(dragAmount.x), abs(dragAmount.y))
-                            trackpadGear = when {
-                                speed > 28f -> 3
-                                speed > 14f -> 2
-                                else -> 1
-                            }
-                            val threshold = when (trackpadGear) {
-                                3 -> 14f
-                                2 -> 20f
-                                else -> 28f
-                            }
-                            accX += dragAmount.x
-                            accY += dragAmount.y
-                            while (abs(accX) >= threshold) {
-                                if (accX > 0) {
-                                    onSendInput("\u001B[C")
-                                    accX -= threshold
-                                } else {
-                                    onSendInput("\u001B[D")
-                                    accX += threshold
-                                }
-                            }
-                            while (abs(accY) >= threshold) {
-                                if (accY > 0) {
-                                    onSendInput("\u001B[B")
-                                    accY -= threshold
-                                } else {
-                                    onSendInput("\u001B[A")
-                                    accY += threshold
-                                }
+                        onDoubleTap = {
+                            if (!selectionMode && doubleTapTabEnabled) {
+                                onSendInput("\t")
                             }
                         }
                     )
                 }
-            }
-    ) {
-        val availWidthPx = with(density) { (maxWidth.toPx() - 20.dp.toPx()).coerceAtLeast(charWidthPx * 24f) }
-        val availHeightPx = with(density) { (maxHeight.toPx() - 10.dp.toPx()).coerceAtLeast(lineHeightPx * 8f) }
-        val cols = (availWidthPx / charWidthPx).toInt().coerceIn(24, 220)
-        val rows = (availHeightPx / lineHeightPx).toInt().coerceIn(8, 100)
-
-        LaunchedEffect(cols, rows) {
-            onResizePty(cols, rows)
-            if (allLines.isNotEmpty() && stickToBottom) {
-                listState.scrollToItem((allLines.size - 1).coerceAtLeast(0))
-            }
-        }
-
-        // Hidden IME TextField to capture Android soft & Bluetooth keyboard input
-        BasicTextField(
-            value = proxyField,
-            onValueChange = { updated ->
-                val raw = updated.text
-                when {
-                    raw.length < sentinel.length -> {
-                        onSendInput("\u007F") // Backspace
-                    }
-                    raw != sentinel -> {
-                        val typed = raw.replace(sentinel, "").replace("\n", "\r")
-                        if (typed.isNotEmpty()) {
-                            val transformed = applyModifiers(typed, ctrlLatched, altLatched)
-                            onSendInput(transformed)
-                            if (ctrlLatched || altLatched) onConsumeModifiers()
-                        }
+                .pointerInput(gestureTrackpadEnabled, selectionMode) {
+                    if (gestureTrackpadEnabled && !selectionMode) {
+                        var accX = 0f
+                        var accY = 0f
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                trackpadActive = true
+                                trackpadGear = 1
+                                accX = 0f
+                                accY = 0f
+                            },
+                            onDragEnd = { trackpadActive = false },
+                            onDragCancel = { trackpadActive = false },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val speed = maxOf(abs(dragAmount.x), abs(dragAmount.y))
+                                trackpadGear = when {
+                                    speed > 28f -> 3
+                                    speed > 14f -> 2
+                                    else -> 1
+                                }
+                                val threshold = when (trackpadGear) {
+                                    3 -> 14f
+                                    2 -> 20f
+                                    else -> 28f
+                                }
+                                accX += dragAmount.x
+                                accY += dragAmount.y
+                                while (abs(accX) >= threshold) {
+                                    if (accX > 0) {
+                                        onSendArrow(ArrowDirection.RIGHT)
+                                        accX -= threshold
+                                    } else {
+                                        onSendArrow(ArrowDirection.LEFT)
+                                        accX += threshold
+                                    }
+                                }
+                                while (abs(accY) >= threshold) {
+                                    if (accY > 0) {
+                                        onSendArrow(ArrowDirection.DOWN)
+                                        accY -= threshold
+                                    } else {
+                                        onSendArrow(ArrowDirection.UP)
+                                        accY += threshold
+                                    }
+                                }
+                            }
+                        )
                     }
                 }
-                proxyField = TextFieldValue(
-                    text = sentinel,
-                    selection = TextRange(sentinel.length),
-                    composition = null
-                )
-            },
-            keyboardOptions = KeyboardOptions(
-                autoCorrectEnabled = false,
-                capitalization = KeyboardCapitalization.None,
-                keyboardType = KeyboardType.Ascii,
-                imeAction = ImeAction.Default
-            ),
-            cursorBrush = SolidColor(Color.Transparent),
-            textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
-            modifier = Modifier
-                .size(1.dp)
-                .alpha(0f)
-                .focusRequester(focusRequester)
-                .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown) {
-                        val seq = mapHardwareKeyEvent(event)
-                        if (seq != null) {
-                            onSendInput(seq)
-                            return@onPreviewKeyEvent true
-                        }
-                    }
-                    false
+        ) {
+            val availWidthPx = with(density) { (maxWidth.toPx() - 20.dp.toPx()).coerceAtLeast(charWidthPx * 24f) }
+            val availHeightPx = with(density) { (maxHeight.toPx() - 10.dp.toPx()).coerceAtLeast(lineHeightPx * 8f) }
+            val cols = (availWidthPx / charWidthPx).toInt().coerceIn(24, 220)
+            val rows = (availHeightPx / lineHeightPx).toInt().coerceIn(8, 100)
+
+            LaunchedEffect(cols, rows) {
+                onResizePty(cols, rows)
+                if (allLines.isNotEmpty() && stickToBottom) {
+                    listState.scrollToItem((allLines.size - 1).coerceAtLeast(0))
                 }
-        )
-
-        val scrollbackCount = snapshot.scrollback.size
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-        ) {
-            items(
-                count = allLines.size,
-                key = { idx -> allLines[idx].id }
-            ) { idx ->
-                val line = allLines[idx]
-                val screenRowIdx = idx - scrollbackCount
-                val isCursorRow = snapshot.cursorVisible && screenRowIdx == snapshot.cursorRow
-                TerminalRow(
-                    line = line,
-                    colorScheme = colorScheme,
-                    charStyle = charStyle,
-                    isCursorRow = isCursorRow,
-                    cursorCol = snapshot.cursorCol,
-                    cursorStyle = cursorStyle,
-                    cursorAlpha = blinkAlpha,
-                    charWidthPx = charWidthPx,
-                    lineHeightPx = lineHeightPx
-                )
             }
-        }
 
-        val hudSurface = lerp(colorScheme.background, colorScheme.foreground, 0.14f).copy(alpha = 0.94f)
-        val hudAccent = colorScheme.cursor
-
-        // Termius Gesture Trackpad HUD overlay
-        AnimatedVisibility(
-            visible = trackpadActive,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 12.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .background(hudSurface, RoundedCornerShape(20.dp))
-                    .border(1.dp, hudAccent.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.OpenWith,
-                    contentDescription = null,
-                    tint = hudAccent,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Cursor Trackpad • ${trackpadGear}x",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colorScheme.foreground
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = !isNearBottom && allLines.size > 12,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = 14.dp)
-        ) {
-            Surface(
-                onClick = {
-                    stickToBottom = true
-                    scope.launch {
-                        if (allLines.isNotEmpty()) {
-                            listState.animateScrollToItem(allLines.size - 1)
+            // Hidden IME & hardware keyboard proxy
+            BasicTextField(
+                value = proxyField,
+                onValueChange = { updated ->
+                    val raw = updated.text
+                    when {
+                        raw.length < sentinel.length -> onSendInput("\u007F")
+                        raw != sentinel -> {
+                            val typed = raw.replace(sentinel, "").replace("\n", "\r")
+                            if (typed.isNotEmpty()) {
+                                val transformed = applyModifiers(typed, ctrlLatched, altLatched)
+                                onSendInput(transformed)
+                                if (ctrlLatched || altLatched) onConsumeModifiers()
+                            }
                         }
                     }
+                    proxyField = TextFieldValue(
+                        text = sentinel,
+                        selection = TextRange(sentinel.length),
+                        composition = null
+                    )
                 },
-                color = hudSurface,
-                contentColor = colorScheme.foreground,
-                shape = CircleShape,
-                border = androidx.compose.foundation.BorderStroke(1.dp, hudAccent.copy(alpha = 0.45f)),
-                shadowElevation = 4.dp
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    capitalization = KeyboardCapitalization.None,
+                    keyboardType = KeyboardType.Ascii,
+                    imeAction = ImeAction.Default
+                ),
+                cursorBrush = SolidColor(Color.Transparent),
+                textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+                modifier = Modifier
+                    .size(1.dp)
+                    .alpha(0f)
+                    .focusRequester(focusRequester)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown) {
+                            val seq = mapHardwareKeyEvent(event, snapshot.applicationCursorKeys)
+                            if (seq != null) {
+                                onSendInput(seq)
+                                return@onPreviewKeyEvent true
+                            }
+                        }
+                        false
+                    }
+            )
+
+            val scrollbackCount = snapshot.scrollback.size
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                items(
+                    count = allLines.size,
+                    key = { idx -> allLines[idx].id }
+                ) { idx ->
+                    val line = allLines[idx]
+                    val screenRowIdx = idx - scrollbackCount
+                    val isCursorRow = !selectionMode && snapshot.cursorVisible && screenRowIdx == snapshot.cursorRow
+                    val isSelected = selectionMode && idx in selectedLineIndices
+                    val isFocusedMatch = focusedMatchLine == idx
+                    TerminalRow(
+                        line = line,
+                        colorScheme = colorScheme,
+                        charStyle = charStyle,
+                        searchQuery = searchQuery,
+                        isFocusedMatch = isFocusedMatch,
+                        isSelected = isSelected,
+                        selectionMode = selectionMode,
+                        onToggleSelect = { onToggleSelectLine(idx) },
+                        isCursorRow = isCursorRow,
+                        cursorCol = snapshot.cursorCol,
+                        cursorStyle = cursorStyle,
+                        cursorAlpha = blinkAlpha,
+                        charWidthPx = charWidthPx,
+                        lineHeightPx = lineHeightPx
+                    )
+                }
+            }
+
+            val hudSurface = lerp(colorScheme.background, colorScheme.foreground, 0.14f).copy(alpha = 0.95f)
+            val hudAccent = colorScheme.cursor
+
+            // Detected URL floating action chip
+            AnimatedVisibility(
+                visible = detectedUrl != null && !selectionMode,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp, start = 12.dp, end = 12.dp)
+            ) {
+                val url = detectedUrl.orEmpty()
+                Surface(
+                    color = hudSurface,
+                    contentColor = colorScheme.foreground,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, hudAccent.copy(alpha = 0.55f)),
+                    shadowElevation = 6.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Link,
+                            contentDescription = null,
+                            tint = hudAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = url,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colorScheme.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 175.dp)
+                        )
+                        IconButton(onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                            detectedUrl = null
+                        }) {
+                            Icon(
+                                imageVector = Icons.Filled.OpenInBrowser,
+                                contentDescription = "Open link",
+                                tint = hudAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(onClick = {
+                            clipboard.setText(AnnotatedString(url))
+                            detectedUrl = null
+                        }) {
+                            Icon(
+                                imageVector = Icons.Filled.ContentCopy,
+                                contentDescription = "Copy link",
+                                tint = colorScheme.foreground,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        IconButton(onClick = { detectedUrl = null }) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Dismiss link",
+                                tint = colorScheme.foreground.copy(alpha = 0.7f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Gesture Trackpad HUD overlay
+            AnimatedVisibility(
+                visible = trackpadActive,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .background(hudSurface, RoundedCornerShape(20.dp))
+                        .border(1.dp, hudAccent.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.KeyboardArrowDown,
-                        contentDescription = "Jump to bottom",
+                        imageVector = Icons.Filled.OpenWith,
+                        contentDescription = null,
                         tint = hudAccent,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Latest",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Cursor Trackpad • ${trackpadGear}x",
+                        style = MaterialTheme.typography.labelMedium,
                         color = colorScheme.foreground
                     )
+                }
+            }
+
+            // Jump to Latest floating pill
+            AnimatedVisibility(
+                visible = !isNearBottom && allLines.size > 12,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = 14.dp)
+            ) {
+                Surface(
+                    onClick = {
+                        stickToBottom = true
+                        scope.launch {
+                            if (allLines.isNotEmpty()) {
+                                listState.animateScrollToItem(allLines.size - 1)
+                            }
+                        }
+                    },
+                    color = hudSurface,
+                    contentColor = colorScheme.foreground,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, hudAccent.copy(alpha = 0.45f)),
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Jump to bottom",
+                            tint = hudAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Latest",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colorScheme.foreground
+                        )
+                    }
                 }
             }
         }
@@ -435,6 +573,11 @@ private fun TerminalRow(
     line: TerminalLineSnapshot,
     colorScheme: TerminalColorScheme,
     charStyle: TextStyle,
+    searchQuery: String,
+    isFocusedMatch: Boolean,
+    isSelected: Boolean,
+    selectionMode: Boolean,
+    onToggleSelect: () -> Unit,
     isCursorRow: Boolean,
     cursorCol: Int,
     cursorStyle: CursorStyle,
@@ -443,14 +586,22 @@ private fun TerminalRow(
     lineHeightPx: Float
 ) {
     val density = LocalDensity.current
-    val annotated = remember(line, colorScheme) {
-        buildAnnotatedLine(line, colorScheme)
+    val annotated = remember(line, colorScheme, searchQuery, isFocusedMatch) {
+        buildAnnotatedLine(line, colorScheme, searchQuery, isFocusedMatch)
     }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(with(density) { lineHeightPx.toDp() })
+            .then(
+                if (isSelected) Modifier.background(colorScheme.cursor.copy(alpha = 0.25f))
+                else Modifier
+            )
+            .then(
+                if (selectionMode) Modifier.clickable(onClick = onToggleSelect)
+                else Modifier
+            )
     ) {
         Text(
             text = annotated,
@@ -497,11 +648,15 @@ private fun TerminalRow(
 
 private fun buildAnnotatedLine(
     line: TerminalLineSnapshot,
-    scheme: TerminalColorScheme
+    scheme: TerminalColorScheme,
+    searchQuery: String,
+    isFocusedMatch: Boolean
 ): AnnotatedString = buildAnnotatedString {
     val cells = line.cells
     var lastNonSpace = cells.size - 1
-    while (lastNonSpace >= 0 && cells[lastNonSpace].char == ' ' &&
+    while (lastNonSpace >= 0 &&
+        cells[lastNonSpace].width > 0 &&
+        cells[lastNonSpace].text == " " &&
         cells[lastNonSpace].style.bg == com.termiusx.terminal.TerminalColor.DefaultBg &&
         !cells[lastNonSpace].style.inverse
     ) {
@@ -513,6 +668,7 @@ private fun buildAnnotatedLine(
     var currentStyle = cells[0].style
     for (i in 0..lastNonSpace) {
         val cell = cells[i]
+        if (cell.width == 0) continue
         if (cell.style != currentStyle) {
             appendStyledRun(cells, runStart, i, currentStyle, scheme)
             runStart = i
@@ -520,6 +676,28 @@ private fun buildAnnotatedLine(
         }
     }
     appendStyledRun(cells, runStart, lastNonSpace + 1, currentStyle, scheme)
+
+    // Overlay search match highlights if query is active
+    if (searchQuery.isNotBlank()) {
+        val rawStr = toAnnotatedString().text
+        val needle = searchQuery.lowercase()
+        val hay = rawStr.lowercase()
+        var startIdx = 0
+        while (startIdx < hay.length) {
+            val found = hay.indexOf(needle, startIdx)
+            if (found < 0) break
+            addStyle(
+                style = SpanStyle(
+                    background = if (isFocusedMatch) Color(0xFFFFB300) else Color(0x88FFB300),
+                    color = Color(0xFF0A0F14),
+                    fontWeight = FontWeight.Bold
+                ),
+                start = found,
+                end = (found + needle.length).coerceAtMost(rawStr.length)
+            )
+            startIdx = found + needle.length
+        }
+    }
 }
 
 private fun AnnotatedString.Builder.appendStyledRun(
@@ -551,7 +729,8 @@ private fun AnnotatedString.Builder.appendStyledRun(
         )
     )
     for (i in start until endExclusive) {
-        append(cells[i].char)
+        val c = cells[i]
+        if (c.width > 0) append(c.text)
     }
     pop()
 }
@@ -577,28 +756,74 @@ private fun applyModifiers(input: String, ctrl: Boolean, alt: Boolean): String {
     }
 }
 
-private fun mapHardwareKeyEvent(event: androidx.compose.ui.input.key.KeyEvent): String? {
+private fun mapHardwareKeyEvent(
+    event: androidx.compose.ui.input.key.KeyEvent,
+    applicationCursorKeys: Boolean
+): String? {
     val ctrl = event.isCtrlPressed
     val alt = event.isAltPressed
-    if (ctrl && event.key == Key.C) return "\u0003"
-    if (ctrl && event.key == Key.D) return "\u0004"
-    if (ctrl && event.key == Key.Z) return "\u001A"
-    if (ctrl && event.key == Key.L) return "\u000C"
+
+    // Full Ctrl+A .. Ctrl+Z control characters
+    if (ctrl) {
+        val letterCode = hardwareKeyToLetter(event.key)
+        if (letterCode != null) {
+            val ctrlChar = (letterCode.code - 'A'.code + 1).toChar().toString()
+            return if (alt) "\u001B$ctrlChar" else ctrlChar
+        }
+        when (event.key) {
+            Key.LeftBracket -> return "\u001B"
+            Key.Backslash -> return "\u001C"
+            Key.RightBracket -> return "\u001D"
+            Key.Spacebar -> return "\u0000"
+        }
+    }
+
+    if (alt) {
+        val letter = hardwareKeyToLetter(event.key)
+        if (letter != null) {
+            return "\u001B${letter.lowercaseChar()}"
+        }
+    }
+
+    val arrowPrefix = if (applicationCursorKeys) "\u001BO" else "\u001B["
     val base = when (event.key) {
         Key.Enter, Key.NumPadEnter -> "\r"
         Key.Backspace -> "\u007F"
         Key.Tab -> "\t"
         Key.Escape -> "\u001B"
-        Key.DirectionUp -> "\u001B[A"
-        Key.DirectionDown -> "\u001B[B"
-        Key.DirectionRight -> "\u001B[C"
-        Key.DirectionLeft -> "\u001B[D"
+        Key.DirectionUp -> "${arrowPrefix}A"
+        Key.DirectionDown -> "${arrowPrefix}B"
+        Key.DirectionRight -> "${arrowPrefix}C"
+        Key.DirectionLeft -> "${arrowPrefix}D"
         Key.MoveHome -> "\u001B[H"
         Key.MoveEnd -> "\u001B[F"
         Key.PageUp -> "\u001B[5~"
         Key.PageDown -> "\u001B[6~"
         Key.Delete -> "\u001B[3~"
+        Key.Insert -> "\u001B[2~"
+        Key.F1 -> "\u001BOP"
+        Key.F2 -> "\u001BOQ"
+        Key.F3 -> "\u001BOR"
+        Key.F4 -> "\u001BOS"
+        Key.F5 -> "\u001B[15~"
+        Key.F6 -> "\u001B[17~"
+        Key.F7 -> "\u001B[18~"
+        Key.F8 -> "\u001B[19~"
+        Key.F9 -> "\u001B[20~"
+        Key.F10 -> "\u001B[21~"
+        Key.F11 -> "\u001B[23~"
+        Key.F12 -> "\u001B[24~"
         else -> null
     } ?: return null
     return if (alt && !base.startsWith("\u001B")) "\u001B$base" else base
+}
+
+private fun hardwareKeyToLetter(key: Key): Char? = when (key) {
+    Key.A -> 'A'; Key.B -> 'B'; Key.C -> 'C'; Key.D -> 'D'; Key.E -> 'E'
+    Key.F -> 'F'; Key.G -> 'G'; Key.H -> 'H'; Key.I -> 'I'; Key.J -> 'J'
+    Key.K -> 'K'; Key.L -> 'L'; Key.M -> 'M'; Key.N -> 'N'; Key.O -> 'O'
+    Key.P -> 'P'; Key.Q -> 'Q'; Key.R -> 'R'; Key.S -> 'S'; Key.T -> 'T'
+    Key.U -> 'U'; Key.V -> 'V'; Key.W -> 'W'; Key.X -> 'X'; Key.Y -> 'Y'
+    Key.Z -> 'Z'
+    else -> null
 }

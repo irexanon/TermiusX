@@ -39,11 +39,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -124,8 +130,14 @@ fun HostEditorSheet(
     var envVars by remember { mutableStateOf(initialHost?.envVars ?: "") }
     var startupSnippetId by remember { mutableStateOf(initialHost?.startupSnippetId) }
     var themeId by remember { mutableStateOf(initialHost?.themeId ?: "") }
+    var useCustomFontSize by remember { mutableStateOf(initialHost?.fontSizeSp != null) }
+    var customFontSizeSp by remember { mutableStateOf(initialHost?.fontSizeSp ?: 13f) }
+    var customColorHex by remember { mutableStateOf(initialHost?.customColorHex ?: "") }
     var keepAliveText by remember { mutableStateOf((initialHost?.keepAliveSeconds ?: 30).toString()) }
+    var connectTimeoutText by remember { mutableStateOf((initialHost?.connectTimeoutSec ?: 15).toString()) }
     var agentForwarding by remember { mutableStateOf(initialHost?.agentForwarding ?: false) }
+    var compressionEnabled by remember { mutableStateOf(initialHost?.compressionEnabled ?: false) }
+    var legacyAlgorithms by remember { mutableStateOf(initialHost?.legacyAlgorithms ?: false) }
     var tags by remember { mutableStateOf(initialHost?.tags ?: "") }
     var notes by remember { mutableStateOf(initialHost?.notes ?: "") }
     var osIcon by remember { mutableStateOf(initialHost?.osIcon ?: "linux") }
@@ -248,6 +260,49 @@ fun HostEditorSheet(
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (selected) tint else MaterialTheme.colorScheme.onSurface
                             )
+                        }
+                    }
+                }
+            }
+
+            // Optional Custom Accent Color Swatches
+            Text(
+                "Accent Color",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val colorSwatches = listOf(
+                "" to "Auto",
+                "#00E5B8" to "Mint",
+                "#3B82F6" to "Cobalt",
+                "#8B5CF6" to "Violet",
+                "#EC4899" to "Rose",
+                "#F97316" to "Amber",
+                "#22C55E" to "Emerald",
+                "#EF4444" to "Crimson"
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                colorSwatches.forEach { (hex, name) ->
+                    val selected = customColorHex.equals(hex, ignoreCase = true)
+                    val swatchColor = if (hex.isEmpty()) MaterialTheme.colorScheme.surfaceContainerHighest
+                    else Color(android.graphics.Color.parseColor(hex))
+                    Surface(
+                        onClick = { customColorHex = hex },
+                        color = swatchColor,
+                        shape = CircleShape,
+                        border = if (selected) BorderStroke(2.5.dp, MaterialTheme.colorScheme.onSurface) else null,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (hex.isEmpty()) {
+                                Text("Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                            } else if (selected) {
+                                Icon(Icons.Filled.Check, contentDescription = "$name selected", tint = Color(0xFF0A0F14), modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -520,6 +575,33 @@ fun HostEditorSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
+                        "Per-Host Font Size",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Switch(checked = useCustomFontSize, onCheckedChange = { useCustomFontSize = it })
+                }
+                AnimatedVisibility(visible = useCustomFontSize) {
+                    Column {
+                        Text(
+                            "Terminal Font Size: ${customFontSizeSp.toInt()} sp",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Slider(
+                            value = customFontSizeSp,
+                            onValueChange = { customFontSizeSp = it },
+                            valueRange = 8f..26f
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
                         "SSH Agent Forwarding",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface
@@ -527,25 +609,59 @@ fun HostEditorSheet(
                     Switch(checked = agentForwarding, onCheckedChange = { agentForwarding = it })
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("SSH Compression (zlib)", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                        Text("Helps on slow or high-latency links", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = compressionEnabled, onCheckedChange = { compressionEnabled = it })
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Legacy Algorithms (ssh-rsa / SHA-1)", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                        Text("Enable only for older routers or switches", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = legacyAlgorithms, onCheckedChange = { legacyAlgorithms = it })
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = keepAliveText,
                         onValueChange = { keepAliveText = it.filter(Char::isDigit).take(4) },
-                        label = { Text("Keep-Alive (sec)") },
+                        label = { Text("Keep-Alive (s)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = tags,
-                        onValueChange = { tags = it },
-                        label = { Text("Tags (comma sep.)") },
+                        value = connectTimeoutText,
+                        onValueChange = { connectTimeoutText = it.filter(Char::isDigit).take(3) },
+                        label = { Text("Timeout (s)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1.5f)
+                        modifier = Modifier.weight(1f)
                     )
                 }
+
+                OutlinedTextField(
+                    value = tags,
+                    onValueChange = { tags = it },
+                    label = { Text("Tags (comma separated)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 OutlinedTextField(
                     value = notes,
@@ -577,8 +693,13 @@ fun HostEditorSheet(
                         envVars = envVars.trim(),
                         startupSnippetId = startupSnippetId,
                         themeId = themeId,
+                        fontSizeSp = if (useCustomFontSize) customFontSizeSp else null,
+                        customColorHex = customColorHex,
                         keepAliveSeconds = keepAliveText.toIntOrNull() ?: 30,
+                        connectTimeoutSec = (connectTimeoutText.toIntOrNull() ?: 15).coerceIn(5, 120),
                         agentForwarding = agentForwarding,
+                        compressionEnabled = compressionEnabled,
+                        legacyAlgorithms = legacyAlgorithms,
                         tags = tags.trim(),
                         notes = notes.trim(),
                         osIcon = osIcon
@@ -840,11 +961,12 @@ fun GroupEditorDialog(
 @Composable
 fun QuickConnectDialog(
     keychain: List<KeychainEntity>,
+    initialTarget: String = "",
     onDismiss: () -> Unit,
     onConnect: (target: String, protocol: ConnectionProtocol, password: String, keychainId: Long?, saveToVault: Boolean, label: String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var target by remember { mutableStateOf("") }
+    var target by remember(initialTarget) { mutableStateOf(initialTarget) }
     var label by remember { mutableStateOf("") }
     var protocol by remember { mutableStateOf(ConnectionProtocol.SSH) }
     var password by remember { mutableStateOf("") }
@@ -889,7 +1011,7 @@ fun QuickConnectDialog(
             OutlinedTextField(
                 value = target,
                 onValueChange = { target = it },
-                label = { Text("user@hostname:port") },
+                label = { Text("user@host:port or ssh user@host -p 2222") },
                 placeholder = { Text("ubuntu@192.168.1.50:22") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),

@@ -28,7 +28,7 @@ interface HostGroupDao {
 
 @Dao
 interface HostDao {
-    @Query("SELECT * FROM hosts ORDER BY COALESCE(lastConnectedAt, 0) DESC, label ASC")
+    @Query("SELECT * FROM hosts ORDER BY isFavorite DESC, COALESCE(lastConnectedAt, 0) DESC, label ASC")
     fun observeAll(): Flow<List<HostEntity>>
 
     @Query("SELECT * FROM hosts ORDER BY label ASC")
@@ -42,6 +42,15 @@ interface HostDao {
 
     @Query("UPDATE hosts SET lastConnectedAt = :timestamp WHERE id = :id")
     suspend fun touchLastConnected(id: Long, timestamp: Long)
+
+    @Query("UPDATE hosts SET isFavorite = :favorite WHERE id = :id")
+    suspend fun setFavorite(id: Long, favorite: Boolean)
+
+    @Query("UPDATE hosts SET groupId = :groupId WHERE id IN (:ids)")
+    suspend fun moveHostsToGroup(ids: List<Long>, groupId: Long?)
+
+    @Query("DELETE FROM hosts WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
 
     @Delete
     suspend fun delete(host: HostEntity)
@@ -91,6 +100,9 @@ interface PortForwardDao {
     @Query("SELECT * FROM port_forwards ORDER BY label ASC")
     suspend fun getAllOnce(): List<PortForwardEntity>
 
+    @Query("SELECT * FROM port_forwards WHERE hostId = :hostId AND autoStart = 1")
+    suspend fun getAutoStartForHost(hostId: Long): List<PortForwardEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(rule: PortForwardEntity): Long
 
@@ -137,5 +149,35 @@ interface SessionLogDao {
     suspend fun delete(log: SessionLogEntity)
 
     @Query("DELETE FROM session_logs")
+    suspend fun clearAll()
+}
+
+@Dao
+interface CommandHistoryDao {
+    @Query("SELECT * FROM command_history ORDER BY usedAt DESC LIMIT 200")
+    fun observeRecent(): Flow<List<CommandHistoryEntity>>
+
+    @Query("SELECT * FROM command_history WHERE command = :cmd LIMIT 1")
+    suspend fun findByCommand(cmd: String): CommandHistoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: CommandHistoryEntity): Long
+
+    @Query("DELETE FROM command_history")
+    suspend fun clearAll()
+}
+
+@Dao
+interface RecentConnectionDao {
+    @Query("SELECT * FROM recent_connections ORDER BY connectedAt DESC LIMIT 12")
+    fun observeRecent(): Flow<List<RecentConnectionEntity>>
+
+    @Query("SELECT * FROM recent_connections WHERE targetSpec = :targetSpec AND protocol = :protocol LIMIT 1")
+    suspend fun findExisting(targetSpec: String, protocol: String): RecentConnectionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: RecentConnectionEntity): Long
+
+    @Query("DELETE FROM recent_connections")
     suspend fun clearAll()
 }

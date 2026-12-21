@@ -1,3 +1,10 @@
 <resources>
     <string name="app_name">TermiusX</string>
+    <string name="shortcut_quick_connect_short">Quick Connect</string>
+    <string name="shortcut_quick_connect_long">Quick SSH / Telnet Connect</string>
+    <string name="shortcut_local_shell_short">Local Shell</string>
+    <string name="shortcut_local_shell_long">Open Local Android Shell</string>
+    <string name="notif_channel_sessions_name">Active Connections</string>
+    <string name="notif_channel_sessions_desc">Keeps SSH sessions, SFTP transfers, and port-forwarding tunnels alive in the background.</string>
+    <string name="notif_action_disconnect_all">Disconnect All</string>
 </resources>

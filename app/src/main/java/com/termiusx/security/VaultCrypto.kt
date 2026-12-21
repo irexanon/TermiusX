@@ -1,10 +1,20 @@
 package com.termiusx.security
 
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.math.BigInteger
+import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.PrivateKey
 import java.security.SecureRandom
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -22,7 +32,12 @@ object VaultCrypto {
     private const val GCM_IV_BYTES = 12
 
     @Volatile
-    private var fallbackKey: SecretKey? = null
+    private var testFallbackKey: SecretKey? = null
+
+    private fun isUnitTestEnvironment(): Boolean {
+        val fp = runCatching { Build.FINGERPRINT }.getOrNull().orEmpty()
+        return fp.isEmpty() || fp.equals("robolectric", ignoreCase = true)
+    }
 
     private fun getOrCreateMasterKey(): SecretKey {
         return try {
@@ -44,12 +59,15 @@ object VaultCrypto {
                 .build()
             keyGenerator.init(spec)
             keyGenerator.generateKey()
-        } catch (_: Throwable) {
-            // Fallback only for JVM unit/Robolectric environments lacking AndroidKeyStore
-            fallbackKey ?: synchronized(this) {
-                fallbackKey ?: SecretKeySpec(ByteArray(32).also {
-                    it[0] = 0x54; it[1] = 0x56
-                }, "AES").also { fallbackKey = it }
+        } catch (t: Throwable) {
+            if (isUnitTestEnvironment()) {
+                testFallbackKey ?: synchronized(this) {
+                    testFallbackKey ?: SecretKeySpec(ByteArray(32).also {
+                        it[0] = 0x54; it[1] = 0x56
+                    }, "AES").also { testFallbackKey = it }
+                }
+            } else {
+                throw IllegalStateException("AndroidKeyStore master key unavailable", t)
             }
         }
     }
@@ -88,6 +106,7 @@ object VaultCrypto {
     }
 
     fun encryptWithPassphrase(plaintext: String, passphrase: String): String {
+        require(passphrase.length >= 6) { "Passphrase must be at least 6 characters" }
         val random = SecureRandom()
         val salt = ByteArray(16).apply { random.nextBytes(this) }
         val iv = ByteArray(GCM_IV_BYTES).apply { random.nextBytes(this) }
@@ -103,7 +122,7 @@ object VaultCrypto {
     }
 
     fun decryptWithPassphrase(payload: String, passphrase: String): String {
-        require(payload.startsWith("TVAULT1:")) { "Invalid TermiVault backup format" }
+        require(payload.startsWith("TVAULT1:")) { "Invalid vault backup format" }
         val packed = Base64.decode(payload.removePrefix("TVAULT1:"), Base64.NO_WRAP)
         require(packed.size > 16 + GCM_IV_BYTES) { "Corrupted backup payload" }
         val salt = packed.copyOfRange(0, 16)
@@ -113,6 +132,145 @@ object VaultCrypto {
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+    }
+
+    fun hashPin(pin: String): String {
+        require(pin.length >= 4) { "PIN must be at least 4 digits" }
+        val salt = ByteArray(16).apply { SecureRandom().nextBytes(this) }
+        val spec = PBEKeySpec(pin.toCharArray(), salt, 60_000, 256)
+        val hash = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        return Base64.encodeToString(salt, Base64.NO_WRAP) + ":" + Base64.encodeToString(hash, Base64.NO_WRAP)
+    }
+
+    fun verifyPin(pin: String, storedHash: String): Boolean {
+        if (storedHash.isBlank() || !storedHash.contains(':')) return false
+        return runCatching {
+            val parts = storedHash.split(':')
+            if (parts.size != 2) return false
+            val salt = Base64.decode(parts[0], Base64.NO_WRAP)
+            val expected = Base64.decode(parts[1], Base64.NO_WRAP)
+            val spec = PBEKeySpec(pin.toCharArray(), salt, 60_000, 256)
+            val actual = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            MessageDigest.isEqual(expected, actual)
+        }.getOrDefault(false)
+    }
+
+    // --- Hardware-Backed AndroidKeyStore ECDSA-256 SSH Key Support ---
+
+    data class HardwareKeyInfo(
+        val alias: String,
+        val publicKeyOpenSsh: String,
+        val publicKeyBlob: ByteArray,
+        val fingerprintSha256: String
+    )
+
+    fun generateHardwareEcdsaKey(alias: String, comment: String, requireBiometric: Boolean): HardwareKeyInfo {
+        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE)
+        val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+            .setDigests(KeyProperties.DIGEST_SHA256)
+        if (requireBiometric && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setUserAuthenticationRequired(true)
+            builder.setUserAuthenticationParameters(
+                30,
+                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+            )
+        }
+        kpg.initialize(builder.build())
+        val kp = kpg.generateKeyPair()
+        val ecPub = kp.public as ECPublicKey
+        val blob = encodeEcdsaP256PublicKeyBlob(ecPub)
+        val b64 = Base64.encodeToString(blob, Base64.NO_WRAP)
+        val digest = MessageDigest.getInstance("SHA-256").digest(blob)
+        val fp = "SHA256:" + Base64.encodeToString(digest, Base64.NO_WRAP or Base64.NO_PADDING)
+        return HardwareKeyInfo(
+            alias = alias,
+            publicKeyOpenSsh = "ecdsa-sha2-nistp256 $b64 ${comment.ifBlank { "termiusx-hw@android" }}",
+            publicKeyBlob = blob,
+            fingerprintSha256 = fp
+        )
+    }
+
+    fun getHardwareKeyPublicBlob(alias: String): ByteArray? = runCatching {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val pub = ks.getCertificate(alias)?.publicKey as? ECPublicKey ?: return null
+        encodeEcdsaP256PublicKeyBlob(pub)
+    }.getOrNull()
+
+    fun signWithHardwareEcdsaKey(alias: String, data: ByteArray): ByteArray {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val priv = ks.getKey(alias, null) as? PrivateKey
+            ?: error("Hardware key '$alias' not found in AndroidKeyStore")
+        val sig = Signature.getInstance("SHA256withECDSA")
+        sig.initSign(priv)
+        sig.update(data)
+        val der = sig.sign()
+        return derEcdsaToSshSignatureBlob(der)
+    }
+
+    fun deleteHardwareKey(alias: String) {
+        if (alias.isBlank()) return
+        runCatching {
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (ks.containsAlias(alias)) ks.deleteEntry(alias)
+        }
+    }
+
+    fun encodeEcdsaP256PublicKeyBlob(pub: ECPublicKey): ByteArray {
+        val x = toFixedUnsignedBytes(pub.w.affineX, 32)
+        val y = toFixedUnsignedBytes(pub.w.affineY, 32)
+        val q = ByteArray(65)
+        q[0] = 0x04 // Uncompressed point
+        System.arraycopy(x, 0, q, 1, 32)
+        System.arraycopy(y, 0, q, 33, 32)
+        val out = ByteArrayOutputStream()
+        DataOutputStream(out).use { dos ->
+            writeSshBytes(dos, "ecdsa-sha2-nistp256".toByteArray(Charsets.US_ASCII))
+            writeSshBytes(dos, "nistp256".toByteArray(Charsets.US_ASCII))
+            writeSshBytes(dos, q)
+        }
+        return out.toByteArray()
+    }
+
+    fun derEcdsaToSshSignatureBlob(der: ByteArray): ByteArray {
+        // Parse ASN.1 SEQUENCE { INTEGER r, INTEGER s }
+        var idx = 0
+        require(der.size >= 8 && der[idx++].toInt() == 0x30) { "Invalid DER ECDSA signature" }
+        val seqLen = der[idx++].toInt() and 0xFF
+        if (seqLen and 0x80 != 0) idx += (seqLen and 0x7F)
+        require(der[idx++].toInt() == 0x02) { "Missing r INTEGER" }
+        val rLen = der[idx++].toInt() and 0xFF
+        val r = BigInteger(1, der.copyOfRange(idx, idx + rLen))
+        idx += rLen
+        require(der[idx++].toInt() == 0x02) { "Missing s INTEGER" }
+        val sLen = der[idx++].toInt() and 0xFF
+        val s = BigInteger(1, der.copyOfRange(idx, idx + sLen))
+
+        val sigInner = ByteArrayOutputStream()
+        DataOutputStream(sigInner).use { dos ->
+            writeSshBytes(dos, r.toByteArray())
+            writeSshBytes(dos, s.toByteArray())
+        }
+        val out = ByteArrayOutputStream()
+        DataOutputStream(out).use { dos ->
+            writeSshBytes(dos, "ecdsa-sha2-nistp256".toByteArray(Charsets.US_ASCII))
+            writeSshBytes(dos, sigInner.toByteArray())
+        }
+        return out.toByteArray()
+    }
+
+    private fun toFixedUnsignedBytes(value: BigInteger, length: Int): ByteArray {
+        val raw = value.toByteArray()
+        val out = ByteArray(length)
+        val srcPos = if (raw.size > length) raw.size - length else 0
+        val copyLen = minOf(raw.size, length)
+        System.arraycopy(raw, srcPos, out, length - copyLen, copyLen)
+        return out
+    }
+
+    private fun writeSshBytes(dos: DataOutputStream, bytes: ByteArray) {
+        dos.writeInt(bytes.size)
+        dos.write(bytes)
     }
 
     private fun derivePassphraseKey(passphrase: String, salt: ByteArray): SecretKey {

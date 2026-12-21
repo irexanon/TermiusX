@@ -16,6 +16,8 @@ debug.keystore.base64
 *.jks
 *.keystore
 *.apk
+*.xapk
+T.xapk
 *.aab
 .android-preview/
 .agents/

@@ -1,5 +1,6 @@
 package com.termiusx.ui.vaults
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -30,10 +31,12 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Fingerprint
@@ -41,8 +44,10 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -52,8 +57,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -71,6 +78,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,6 +87,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -88,6 +97,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termiusx.data.local.ConnectionProtocol
 import com.termiusx.data.local.HostEntity
 import com.termiusx.data.local.KeychainEntity
@@ -97,7 +108,9 @@ import com.termiusx.data.local.PortForwardEntity
 import com.termiusx.data.local.PortForwardType
 import com.termiusx.data.local.SessionLogEntity
 import com.termiusx.data.local.SnippetEntity
+import com.termiusx.ssh.SshConfigParser
 import com.termiusx.ssh.SshKeyAlgorithm
+import com.termiusx.terminal.MultiHostExecStatus
 import com.termiusx.terminal.TerminalTabState
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.components.ConfirmDestructiveDialog
@@ -109,6 +122,7 @@ import com.termiusx.ui.theme.TermiVaultThemeExtras
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -117,6 +131,7 @@ import java.util.Locale
 @Composable
 fun KeychainSection(
     entries: List<KeychainEntity>,
+    hosts: List<HostEntity>,
     searchQuery: String,
     viewModel: TermiVaultViewModel
 ) {
@@ -126,7 +141,18 @@ fun KeychainSection(
     var showImportDialog by remember { mutableStateOf(false) }
     var showPasswordDialog by remember { mutableStateOf(false) }
     var inspectedKey by remember { mutableStateOf<KeychainEntity?>(null) }
+    var editingKeyMeta by remember { mutableStateOf<KeychainEntity?>(null) }
+    var pushToHostKey by remember { mutableStateOf<KeychainEntity?>(null) }
+    var pendingExportPubKey by remember { mutableStateOf<KeychainEntity?>(null) }
     var pendingDeleteKey by remember { mutableStateOf<KeychainEntity?>(null) }
+
+    val pubKeyExportCreator = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val target = pendingExportPubKey
+        pendingExportPubKey = null
+        if (uri != null && target != null) {
+            viewModel.exportPublicKeyToUri(uri, target.publicKey)
+        }
+    }
 
     val filtered = remember(entries, searchQuery) {
         if (searchQuery.isBlank()) entries
@@ -208,7 +234,11 @@ fun KeychainSection(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = if (item.entryType == KeychainEntryType.SSH_KEY.name) Icons.Filled.Key else Icons.Filled.Password,
+                                    imageVector = when (item.entryType) {
+                                        KeychainEntryType.HARDWARE_KEY.name -> Icons.Filled.Fingerprint
+                                        KeychainEntryType.SSH_KEY.name -> Icons.Filled.Key
+                                        else -> Icons.Filled.Password
+                                    },
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
@@ -313,22 +343,37 @@ fun KeychainSection(
                             )
                         }
                     }
-                    OutlinedTextField(
-                        value = passphrase,
-                        onValueChange = { passphrase = it },
-                        label = { Text("Passphrase (optional)") },
-                        visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPass = !showPass }) {
-                                Icon(
-                                    imageVector = if (showPass) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (showPass) "Hide passphrase" else "Show passphrase"
-                                )
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    if (algorithm == SshKeyAlgorithm.HARDWARE_ECDSA_256) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Private key is generated inside Android Keystore hardware and never leaves the device secure element.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = passphrase,
+                            onValueChange = { passphrase = it },
+                            label = { Text("Passphrase (optional)") },
+                            visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showPass = !showPass }) {
+                                    Icon(
+                                        imageVector = if (showPass) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = if (showPass) "Hide passphrase" else "Show passphrase"
+                                    )
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -381,7 +426,7 @@ fun KeychainSection(
                     ) {
                         Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Pick Key File (PEM / OpenSSH)")
+                        Text("Pick Key File (PEM / OpenSSH / PuTTY .ppk)")
                     }
                     OutlinedTextField(
                         value = label,
@@ -501,9 +546,33 @@ fun KeychainSection(
         AlertDialog(
             onDismissRequest = { inspectedKey = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text(key.label, style = MaterialTheme.typography.headlineSmall) },
+            shape = RoundedCornerShape(28.dp),
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        key.label,
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = {
+                        editingKeyMeta = key
+                        inspectedKey = null
+                    }) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Edit key metadata")
+                    }
+                }
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     StatusPillBadge(
                         label = key.algorithm,
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -514,7 +583,7 @@ fun KeychainSection(
                     }
                     if (key.fingerprintSha256.isNotBlank()) {
                         Text("SHA-256 Fingerprint", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(key.fingerprintSha256, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(key.fingerprintSha256, fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
                     if (key.publicKey.isNotBlank()) {
                         Text("OpenSSH Public Key", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -524,6 +593,7 @@ fun KeychainSection(
                         ) {
                             Text(
                                 key.publicKey,
+                                fontFamily = JetBrainsMonoFamily,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -531,6 +601,39 @@ fun KeychainSection(
                                 maxLines = 6,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    pendingExportPubKey = key
+                                    val cleanName = key.label.replace(Regex("[^A-Za-z0-9_\\-]"), "_").ifBlank { "id_key" }
+                                    pubKeyExportCreator.launch("$cleanName.pub")
+                                    inspectedKey = null
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(".pub File", style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (hosts.any { it.protocol != ConnectionProtocol.TELNET.name }) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        pushToHostKey = key
+                                        inspectedKey = null
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Push to Host", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
                     }
                 }
@@ -554,6 +657,93 @@ fun KeychainSection(
             dismissButton = if (key.publicKey.isNotBlank()) {
                 { TextButton(onClick = { inspectedKey = null }) { Text("Close") } }
             } else null
+        )
+    }
+
+    editingKeyMeta?.let { key ->
+        var newLabel by remember(key.id) { mutableStateOf(key.label) }
+        var newUser by remember(key.id) { mutableStateOf(key.username) }
+        AlertDialog(
+            onDismissRequest = { editingKeyMeta = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("Edit Identity", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newLabel,
+                        onValueChange = { newLabel = it },
+                        label = { Text("Label") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newUser,
+                        onValueChange = { newUser = it },
+                        label = { Text("Default Username") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.updateKeychainMeta(key, newLabel.trim(), newUser.trim())
+                        editingKeyMeta = null
+                    },
+                    enabled = newLabel.isNotBlank(),
+                    shape = CircleShape
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editingKeyMeta = null }) { Text("Cancel") } }
+        )
+    }
+
+    pushToHostKey?.let { key ->
+        val sshHosts = remember(hosts) { hosts.filter { it.protocol != ConnectionProtocol.TELNET.name } }
+        AlertDialog(
+            onDismissRequest = { pushToHostKey = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(28.dp),
+            title = { Text("Export Key to Host", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        "Appends '${key.label}' public key to ~/.ssh/authorized_keys on the selected server (ssh-copy-id).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    sshHosts.forEach { host ->
+                        Surface(
+                            onClick = {
+                                viewModel.exportPublicKeyToHost(key, host)
+                                pushToHostKey = null
+                            },
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(host.label.ifBlank { host.address }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${host.username.ifBlank { "root" }}@${host.address}",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pushToHostKey = null }) { Text("Close") }
+            }
         )
     }
 
@@ -681,6 +871,13 @@ fun PortForwardingSection(
                                         containerColor = extras.statusTunnel.copy(alpha = 0.18f),
                                         contentColor = extras.statusTunnel
                                     )
+                                    if (rule.autoStart) {
+                                        StatusPillBadge(
+                                            label = "AUTO",
+                                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
                                 }
                                 val mappingText = if (type == PortForwardType.DYNAMIC) {
                                     "SOCKS5 ${rule.bindHost}:${rule.bindPort} via ${parentHost?.label ?: "Host"}"
@@ -760,6 +957,7 @@ private fun PortForwardWizardDialog(
     var bindPort by remember { mutableStateOf((initial?.bindPort ?: 8080).toString()) }
     var targetHost by remember { mutableStateOf(initial?.targetHost ?: "127.0.0.1") }
     var targetPort by remember { mutableStateOf((initial?.targetPort ?: 80).toString()) }
+    var autoStart by remember { mutableStateOf(initial?.autoStart ?: false) }
 
     val parsedBindPort = bindPort.toIntOrNull()
     val bindPortValid = parsedBindPort != null && parsedBindPort in 1..65535
@@ -935,6 +1133,25 @@ private fun PortForwardWizardDialog(
                                 )
                             }
                         }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { autoStart = !autoStart }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-Start on Connect", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Automatically start this tunnel when its parent host connects",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(checked = autoStart, onCheckedChange = { autoStart = it })
+                        }
                     }
                 }
             }
@@ -969,7 +1186,8 @@ private fun PortForwardWizardDialog(
                                 bindPort = bPort,
                                 targetHost = targetHost.trim().ifBlank { "127.0.0.1" },
                                 targetPort = tPort,
-                                hostId = hId
+                                hostId = hId,
+                                autoStart = autoStart
                             )
                         )
                     },
@@ -992,6 +1210,7 @@ private fun PortForwardWizardDialog(
 @Composable
 fun SnippetsSection(
     snippets: List<SnippetEntity>,
+    hosts: List<HostEntity>,
     activeTabs: List<TerminalTabState>,
     searchQuery: String,
     viewModel: TermiVaultViewModel,
@@ -1001,7 +1220,9 @@ fun SnippetsSection(
     var editingSnippet by remember { mutableStateOf<SnippetEntity?>(null) }
     var showNewDialog by remember { mutableStateOf(false) }
     var broadcastSnippet by remember { mutableStateOf<SnippetEntity?>(null) }
+    var multiHostSnippet by remember { mutableStateOf<SnippetEntity?>(null) }
     var pendingDeleteSnippet by remember { mutableStateOf<SnippetEntity?>(null) }
+    val sshHosts = remember(hosts) { hosts.filter { it.protocol != ConnectionProtocol.TELNET.name && it.protocol != ConnectionProtocol.LOCAL.name } }
 
     val filtered = remember(snippets, searchQuery) {
         if (searchQuery.isBlank()) snippets
@@ -1041,7 +1262,7 @@ fun SnippetsSection(
                 icon = if (searchQuery.isNotBlank()) Icons.Filled.SearchOff else Icons.Filled.Code,
                 title = if (searchQuery.isNotBlank()) "No matching snippets" else "No Snippets Yet",
                 subtitle = if (searchQuery.isNotBlank()) "Try a different keyword or clear the search filter."
-                else "Save reusable shell commands or scripts and execute or broadcast them across servers in one tap.",
+                else "Save reusable shell commands or scripts with {{variables}} and run them across multiple servers in parallel.",
                 actionLabel = if (searchQuery.isNotBlank()) "Clear Search" else "Create Snippet",
                 onAction = {
                     if (searchQuery.isNotBlank()) viewModel.updateSearchQuery("")
@@ -1082,11 +1303,24 @@ fun SnippetsSection(
                                     )
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (sshHosts.isNotEmpty()) {
+                                        IconButton(onClick = {
+                                            viewModel.sessionManager.clearMultiHostResults()
+                                            multiHostSnippet = snip
+                                        }) {
+                                            Icon(
+                                                Icons.Filled.RocketLaunch,
+                                                contentDescription = "Run ${snip.title} across saved hosts",
+                                                tint = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
                                     if (activeTabs.isNotEmpty()) {
                                         IconButton(onClick = { broadcastSnippet = snip }) {
                                             Icon(
                                                 Icons.AutoMirrored.Filled.Send,
-                                                contentDescription = "Run or broadcast ${snip.title}",
+                                                contentDescription = "Broadcast ${snip.title} to open sessions",
                                                 tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(19.dp)
                                             )
@@ -1106,6 +1340,17 @@ fun SnippetsSection(
                                             shape = RoundedCornerShape(18.dp),
                                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                                         ) {
+                                            if (sshHosts.isNotEmpty()) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Run on Multiple Hosts") },
+                                                    leadingIcon = { Icon(Icons.Filled.RocketLaunch, contentDescription = null) },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        viewModel.sessionManager.clearMultiHostResults()
+                                                        multiHostSnippet = snip
+                                                    }
+                                                )
+                                            }
                                             DropdownMenuItem(
                                                 text = { Text("Copy Command") },
                                                 leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
@@ -1170,12 +1415,21 @@ fun SnippetsSection(
             snippet = snip,
             tabs = activeTabs,
             onDismiss = { broadcastSnippet = null },
-            onExecute = { tabIds ->
-                val payload = if (snip.runImmediately) "${snip.command.trimEnd()}\r" else snip.command
+            onExecute = { tabIds, resolvedCommand ->
+                val payload = if (snip.runImmediately) "${resolvedCommand.trimEnd()}\r" else resolvedCommand
                 viewModel.sessionManager.broadcastToTerminals(tabIds, payload)
                 broadcastSnippet = null
                 onNavigateToTerminal()
             }
+        )
+    }
+
+    multiHostSnippet?.let { snip ->
+        MultiHostSnippetRunnerDialog(
+            snippet = snip,
+            hosts = sshHosts,
+            viewModel = viewModel,
+            onDismiss = { multiHostSnippet = null }
         )
     }
 
@@ -1232,6 +1486,7 @@ private fun SnippetEditorDialog(
                     value = command,
                     onValueChange = { command = it },
                     label = { Text("Command / Script *") },
+                    supportingText = { Text("Tip: use {{variable}} placeholders to prompt before running.") },
                     textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 12.sp),
                     minLines = 3,
                     maxLines = 6,
@@ -1275,18 +1530,38 @@ fun BroadcastSnippetDialog(
     snippet: SnippetEntity,
     tabs: List<TerminalTabState>,
     onDismiss: () -> Unit,
-    onExecute: (List<String>) -> Unit
+    onExecute: (List<String>, String) -> Unit
 ) {
     var selectedIds by remember(tabs) { mutableStateOf(tabs.map { it.id }.toSet()) }
+    val variables = remember(snippet.command) { SshConfigParser.extractSnippetVariables(snippet.command) }
+    val varValues = remember(snippet.id) { mutableStateMapOf<String, String>() }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
         title = { Text("Run / Broadcast Snippet", style = MaterialTheme.typography.headlineSmall) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (variables.isNotEmpty()) {
+                    Text(
+                        "Variables",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    variables.forEach { name ->
+                        OutlinedTextField(
+                            value = varValues[name] ?: "",
+                            onValueChange = { varValues[name] = it },
+                            label = { Text(name) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
                 Text(
                     "Select target active sessions for '${snippet.title}':",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1320,7 +1595,10 @@ fun BroadcastSnippetDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onExecute(selectedIds.toList()) },
+                onClick = {
+                    val resolved = SshConfigParser.interpolateSnippetVariables(snippet.command, varValues)
+                    onExecute(selectedIds.toList(), resolved)
+                },
                 enabled = selectedIds.isNotEmpty()
             ) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1329,6 +1607,197 @@ fun BroadcastSnippetDialog(
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun MultiHostSnippetRunnerDialog(
+    snippet: SnippetEntity,
+    hosts: List<HostEntity>,
+    viewModel: TermiVaultViewModel,
+    onDismiss: () -> Unit
+) {
+    val results by viewModel.sessionManager.multiHostResults.collectAsStateWithLifecycle()
+    val isRunning by viewModel.sessionManager.isRunningMultiHost.collectAsStateWithLifecycle()
+    val extras = TermiVaultThemeExtras
+    var selectedHostIds by remember(hosts) { mutableStateOf(hosts.map { it.id }.toSet()) }
+    val variables = remember(snippet.command) { SshConfigParser.extractSnippetVariables(snippet.command) }
+    val varValues = remember(snippet.id) { mutableStateMapOf<String, String>() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
+        title = {
+            Text(
+                text = "Run '${snippet.title}' on Hosts",
+                style = MaterialTheme.typography.headlineSmall
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (variables.isNotEmpty()) {
+                    Text("Fill Variables", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    variables.forEach { name ->
+                        OutlinedTextField(
+                            value = varValues[name] ?: "",
+                            onValueChange = { varValues[name] = it },
+                            label = { Text(name) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                if (results.isEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Select SSH Hosts (${selectedHostIds.size}/${hosts.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = {
+                            selectedHostIds = if (selectedHostIds.size == hosts.size) emptySet()
+                            else hosts.map { it.id }.toSet()
+                        }) {
+                            Text(if (selectedHostIds.size == hosts.size) "Clear" else "Select All")
+                        }
+                    }
+                    hosts.forEach { host ->
+                        val checked = host.id in selectedHostIds
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    selectedHostIds = if (checked) selectedHostIds - host.id else selectedHostIds + host.id
+                                }
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    selectedHostIds = if (isChecked) selectedHostIds + host.id else selectedHostIds - host.id
+                                }
+                            )
+                            Column {
+                                Text(host.label.ifBlank { host.address }, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${host.username.ifBlank { "root" }}@${host.address}",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        "Execution Results",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    results.forEach { res ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        res.hostLabel,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    when (res.status) {
+                                        MultiHostExecStatus.RUNNING -> CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        MultiHostExecStatus.SUCCESS -> StatusPillBadge(
+                                            label = "EXIT ${res.exitCode ?: 0}",
+                                            containerColor = extras.statusConnected.copy(alpha = 0.2f),
+                                            contentColor = extras.statusConnected
+                                        )
+                                        MultiHostExecStatus.FAILED -> StatusPillBadge(
+                                            label = res.exitCode?.let { "EXIT $it" } ?: "ERROR",
+                                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                }
+                                if (res.stdout.isNotBlank()) {
+                                    Text(
+                                        res.stdout.trim(),
+                                        fontFamily = JetBrainsMonoFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 8,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                val errOut = res.errorMessage ?: res.stderr.takeIf { it.isNotBlank() }
+                                if (!errOut.isNullOrBlank()) {
+                                    Text(
+                                        errOut.trim(),
+                                        fontFamily = JetBrainsMonoFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 6,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (results.isEmpty()) {
+                Button(
+                    onClick = {
+                        val targets = hosts.filter { it.id in selectedHostIds }
+                        val resolved = SshConfigParser.interpolateSnippetVariables(snippet.command, varValues)
+                        viewModel.runSnippetOnHosts(targets, resolved)
+                    },
+                    enabled = selectedHostIds.isNotEmpty() && !isRunning,
+                    shape = CircleShape
+                ) {
+                    Icon(Icons.Filled.RocketLaunch, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Execute (${selectedHostIds.size})")
+                }
+            } else {
+                Button(
+                    onClick = { viewModel.sessionManager.clearMultiHostResults() },
+                    enabled = !isRunning,
+                    shape = CircleShape
+                ) { Text("Run Again") }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
     )
 }
 
@@ -1479,6 +1948,7 @@ fun SessionLogsSection(
 ) {
     val df = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val extras = TermiVaultThemeExtras
     var viewedLog by remember { mutableStateOf<SessionLogEntity?>(null) }
     var confirmClearLogs by remember { mutableStateOf(false) }
@@ -1607,6 +2077,29 @@ fun SessionLogsSection(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    IconButton(onClick = {
+                        runCatching {
+                            val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+                            val file = File(dir, "session_log_${log.id}.txt")
+                            file.writeText(log.transcript.ifBlank { "(Empty transcript)" })
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, "${log.hostLabel} Session Log")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "Share Session Log"))
+                        }.onFailure { err ->
+                            viewModel.postMessage("Share failed: ${err.message}")
+                        }
+                    }) {
+                        Icon(
+                            Icons.Filled.Share,
+                            contentDescription = "Share transcript as text file",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(onClick = {
                         clipboard.setText(AnnotatedString(log.transcript))
                         viewModel.postMessage("Log copied to clipboard")

@@ -56,19 +56,35 @@ fun xterm256Color(index: Int, scheme: TerminalColorScheme): Color {
     return scheme.foreground
 }
 
+/**
+ * Terminal cell supporting full Unicode codepoints (surrogate pairs, emoji, CJK wide chars).
+ * width = 1 (standard), 2 (wide CJK/emoji), 0 (trailing continuation cell for a width-2 glyph).
+ */
 data class TerminalCell(
-    val char: Char = ' ',
-    val style: CellStyle = CellStyle()
-)
+    val text: String = " ",
+    val style: CellStyle = CellStyle(),
+    val width: Int = 1
+) {
+    val char: Char get() = text.firstOrNull() ?: ' '
+}
 
 data class TerminalLineSnapshot(
     val id: Long,
     val cells: List<TerminalCell>
 ) {
     fun plainText(): String = buildString(cells.size) {
-        cells.forEach { append(it.char) }
+        cells.forEach { cell ->
+            if (cell.width > 0) append(cell.text)
+        }
     }.trimEnd()
 }
+
+data class TerminalSearchMatch(
+    val absoluteLineIndex: Int,
+    val startCharIndex: Int,
+    val length: Int,
+    val preview: String
+)
 
 data class TerminalScreenSnapshot(
     val cols: Int,
@@ -79,7 +95,12 @@ data class TerminalScreenSnapshot(
     val cursorCol: Int,
     val cursorVisible: Boolean,
     val isAlternateScreen: Boolean,
+    val bracketedPasteMode: Boolean,
+    val applicationCursorKeys: Boolean,
+    val mouseReportingEnabled: Boolean,
+    val sgrMouseMode: Boolean,
     val title: String,
+    val currentWorkingDir: String?,
     val revision: Long
 )
 
@@ -89,17 +110,19 @@ class TerminalEmulator(
     private val maxScrollback: Int = 4000,
     private val onBell: () -> Unit = {},
     private val onTitleChange: (String) -> Unit = {},
+    private val onCwdChange: (String) -> Unit = {},
     private val onTranscriptLine: (String) -> Unit = {},
     private val onDeviceResponse: (ByteArray) -> Unit = {}
 ) {
     private var cols = initialCols.coerceAtLeast(20)
     private var rows = initialRows.coerceAtLeast(8)
-
     private var mainBuffer = createGrid(rows, cols)
     private var altBuffer = createGrid(rows, cols)
     private var useAltBuffer = false
 
     private val scrollbackLines = ArrayDeque<TerminalLineSnapshot>()
+    private var cachedScrollbackList: List<TerminalLineSnapshot> = emptyList()
+    private var scrollbackDirty = false
     private var nextLineId = 1L
 
     private var cursorRow = 0
@@ -115,7 +138,19 @@ class TerminalEmulator(
 
     private var currentStyle = CellStyle()
     private var title = ""
+    private var currentWorkingDir: String? = null
     private var revision = 0L
+
+    // DEC private modes
+    private var bracketedPasteMode = false
+    private var applicationCursorKeys = false
+    private var mouseReportingMode = 0
+    private var sgrMouseMode = false
+
+    // Burst output frame coalescing (~60fps)
+    private var lastEmitNanos = 0L
+    @Volatile
+    private var hasPendingChanges = false
 
     private enum class ParserState {
         GROUND, ESCAPE, CSI, OSC, OSC_ESC, CHARSET
@@ -125,14 +160,19 @@ class TerminalEmulator(
     private val csiBuffer = StringBuilder()
     private val oscBuffer = StringBuilder()
 
-    // Incremental UTF-8 decoder
     private val utf8Decoder = Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPLACE)
         .onUnmappableCharacter(CodingErrorAction.REPLACE)
     private var leftoverBytes = ByteArray(0)
+    private var pendingHighSurrogate: Char? = null
 
     private val _snapshot = MutableStateFlow(buildSnapshot())
     val snapshot: StateFlow<TerminalScreenSnapshot> = _snapshot.asStateFlow()
+
+    fun isBracketedPasteEnabled(): Boolean = bracketedPasteMode
+    fun isApplicationCursorKeys(): Boolean = applicationCursorKeys
+    fun isMouseReportingEnabled(): Boolean = mouseReportingMode != 0
+    fun isSgrMouseMode(): Boolean = sgrMouseMode
 
     private fun activeGrid(): Array<Array<TerminalCell>> = if (useAltBuffer) altBuffer else mainBuffer
 
@@ -149,14 +189,7 @@ class TerminalEmulator(
         if (!useAltBuffer && targetRows < rows && cursorRow >= targetRows) {
             shiftUp = cursorRow - targetRows + 1
             for (r in 0 until shiftUp) {
-                val evicted = TerminalLineSnapshot(
-                    nextLineId++,
-                    mainBuffer[r].take(targetCols)
-                )
-                scrollbackLines.addLast(evicted)
-                while (scrollbackLines.size > maxScrollback) {
-                    scrollbackLines.removeFirst()
-                }
+                pushScrollback(TerminalLineSnapshot(nextLineId++, mainBuffer[r].take(targetCols)))
             }
         }
 
@@ -169,7 +202,15 @@ class TerminalEmulator(
         cursorRow = (cursorRow - shiftUp).coerceIn(0, rows - 1)
         cursorCol = cursorCol.coerceIn(0, cols - 1)
         pendingWrap = false
-        emitSnapshot()
+        emitSnapshot(force = true)
+    }
+
+    private fun pushScrollback(line: TerminalLineSnapshot) {
+        scrollbackLines.addLast(line)
+        while (scrollbackLines.size > maxScrollback) {
+            scrollbackLines.removeFirst()
+        }
+        scrollbackDirty = true
     }
 
     private fun resizeGrid(
@@ -191,8 +232,11 @@ class TerminalEmulator(
         return next
     }
 
+    /**
+     * Feeds raw bytes from SSH/Telnet/Local stream. Uses 16ms frame coalescing during heavy burst output.
+     */
     @Synchronized
-    fun feedBytes(bytes: ByteArray, length: Int = bytes.size) {
+    fun feedBytes(bytes: ByteArray, length: Int = bytes.size, flushImmediately: Boolean = false) {
         if (length <= 0) return
         val combined = if (leftoverBytes.isEmpty()) {
             bytes.copyOf(length)
@@ -202,58 +246,114 @@ class TerminalEmulator(
                 System.arraycopy(bytes, 0, it, leftoverBytes.size, length)
             }
         }
-
         val inBuf = ByteBuffer.wrap(combined)
         val outBuf = CharBuffer.allocate(combined.size + 4)
         utf8Decoder.decode(inBuf, outBuf, false)
         outBuf.flip()
-
         leftoverBytes = if (inBuf.hasRemaining()) {
             ByteArray(inBuf.remaining()).also { inBuf.get(it) }
         } else {
             ByteArray(0)
         }
-
         while (outBuf.hasRemaining()) {
-            processChar(outBuf.get())
+            processUtf16Char(outBuf.get())
         }
-        emitSnapshot()
+        emitSnapshot(force = flushImmediately || length < 512)
+    }
+
+    @Synchronized
+    fun flushIfDirty() {
+        if (hasPendingChanges) {
+            emitSnapshot(force = true)
+        }
     }
 
     @Synchronized
     fun feedLocalText(text: String) {
         text.forEach { ch ->
             if (ch == '\n') {
-                processChar('\r')
-                processChar('\n')
+                processUtf16Char('\r')
+                processUtf16Char('\n')
             } else {
-                processChar(ch)
+                processUtf16Char(ch)
             }
         }
-        emitSnapshot()
+        emitSnapshot(force = true)
     }
 
     @Synchronized
     fun clearScrollbackAndScreen() {
         scrollbackLines.clear()
+        scrollbackDirty = true
         mainBuffer = createGrid(rows, cols)
         altBuffer = createGrid(rows, cols)
         cursorRow = 0
         cursorCol = 0
         pendingWrap = false
-        emitSnapshot()
+        emitSnapshot(force = true)
     }
 
     @Synchronized
     fun fullTranscriptText(): String = buildString {
         scrollbackLines.forEach { appendLine(it.plainText()) }
         activeGrid().forEach { row ->
-            val txt = row.joinToString("") { it.char.toString() }.trimEnd()
+            val txt = buildString {
+                row.forEach { if (it.width > 0) append(it.text) }
+            }.trimEnd()
             if (txt.isNotEmpty()) appendLine(txt)
         }
     }
 
-    private fun processChar(ch: Char) {
+    @Synchronized
+    fun searchLines(query: String): List<TerminalSearchMatch> {
+        val needle = query.trim()
+        if (needle.isEmpty()) return emptyList()
+        val snap = _snapshot.value
+        val combined = snap.scrollback + snap.screen
+        val results = mutableListOf<TerminalSearchMatch>()
+        combined.forEachIndexed { lineIdx, line ->
+            val plain = line.plainText()
+            var start = plain.indexOf(needle, 0, ignoreCase = true)
+            while (start >= 0 && results.size < 300) {
+                results.add(
+                    TerminalSearchMatch(
+                        absoluteLineIndex = lineIdx,
+                        startCharIndex = start,
+                        length = needle.length,
+                        preview = plain.trim()
+                    )
+                )
+                start = plain.indexOf(needle, start + needle.length, ignoreCase = true)
+            }
+        }
+        return results
+    }
+
+    private fun processUtf16Char(ch: Char) {
+        val pending = pendingHighSurrogate
+        if (pending != null) {
+            pendingHighSurrogate = null
+            if (Character.isLowSurrogate(ch)) {
+                val cp = Character.toCodePoint(pending, ch)
+                val glyph = String(charArrayOf(pending, ch))
+                if (parserState == ParserState.GROUND) {
+                    writePrintableGlyph(glyph, codePointWidth(cp))
+                } else if (parserState == ParserState.OSC) {
+                    oscBuffer.append(glyph)
+                }
+                return
+            } else {
+                processSingleChar(pending)
+            }
+        }
+        if (Character.isHighSurrogate(ch)) {
+            pendingHighSurrogate = ch
+            return
+        }
+        processSingleChar(ch)
+    }
+
+    private fun processSingleChar(ch: Char) {
         when (parserState) {
             ParserState.GROUND -> handleGroundChar(ch)
             ParserState.ESCAPE -> handleEscapeChar(ch)
@@ -297,27 +397,58 @@ class TerminalEmulator(
             '\u001B' -> parserState = ParserState.ESCAPE
             '\u0000', '\u000E', '\u000F' -> Unit
             else -> {
-                if (ch.code >= 0x20) {
-                    writePrintableChar(ch)
+                val code = ch.code
+                if (code >= 0x20) {
+                    val w = codePointWidth(code)
+                    if (w == 0) {
+                        // Combining mark: attach to previous cell if available
+                        attachCombiningChar(ch)
+                    } else {
+                        writePrintableGlyph(ch.toString(), w)
+                    }
                 }
             }
         }
     }
 
-    private fun writePrintableChar(ch: Char) {
-        if (pendingWrap) {
+    private fun attachCombiningChar(ch: Char) {
+        val grid = activeGrid()
+        val prevCol = (cursorCol - 1).coerceAtLeast(0)
+        if (cursorRow in 0 until rows && prevCol in 0 until cols) {
+            val targetCol = if (grid[cursorRow][prevCol].width == 0 && prevCol > 0) prevCol - 1 else prevCol
+            val prev = grid[cursorRow][targetCol]
+            if (prev.text.length < 8) {
+                grid[cursorRow][targetCol] = prev.copy(text = prev.text + ch)
+            }
+        }
+    }
+
+    private fun writePrintableGlyph(glyph: String, glyphWidth: Int) {
+        val w = glyphWidth.coerceIn(1, 2)
+        if (pendingWrap || (w == 2 && cursorCol == cols - 1)) {
             cursorCol = 0
             lineFeed()
             pendingWrap = false
         }
         val grid = activeGrid()
         if (cursorRow in 0 until rows && cursorCol in 0 until cols) {
-            grid[cursorRow][cursorCol] = TerminalCell(ch, currentStyle)
+            // Clear broken half of overwritten wide char
+            if (grid[cursorRow][cursorCol].width == 0 && cursorCol > 0) {
+                grid[cursorRow][cursorCol - 1] = TerminalCell(" ", currentStyle)
+            }
+            if (grid[cursorRow][cursorCol].width == 2 && cursorCol + 1 < cols) {
+                grid[cursorRow][cursorCol + 1] = TerminalCell(" ", currentStyle)
+            }
+            grid[cursorRow][cursorCol] = TerminalCell(glyph, currentStyle, width = w)
+            if (w == 2 && cursorCol + 1 < cols) {
+                grid[cursorRow][cursorCol + 1] = TerminalCell("", currentStyle, width = 0)
+            }
         }
-        if (cursorCol == cols - 1) {
+        if (cursorCol + w >= cols) {
+            cursorCol = cols - 1
             pendingWrap = true
         } else {
-            cursorCol++
+            cursorCol += w
         }
     }
 
@@ -343,17 +474,14 @@ class TerminalEmulator(
         repeat(n) {
             if (!useAltBuffer && scrollTop == 0 && scrollBottom == rows - 1) {
                 val evicted = TerminalLineSnapshot(nextLineId++, grid[0].toList())
-                scrollbackLines.addLast(evicted)
-                while (scrollbackLines.size > maxScrollback) {
-                    scrollbackLines.removeFirst()
-                }
+                pushScrollback(evicted)
                 val plain = evicted.plainText()
                 if (plain.isNotBlank()) onTranscriptLine(plain)
             }
             for (r in scrollTop until scrollBottom) {
                 grid[r] = grid[r + 1]
             }
-            grid[scrollBottom] = Array(cols) { TerminalCell(' ', currentStyle.copy(inverse = false)) }
+            grid[scrollBottom] = Array(cols) { TerminalCell(" ", currentStyle.copy(inverse = false)) }
         }
     }
 
@@ -364,7 +492,7 @@ class TerminalEmulator(
             for (r in scrollBottom downTo (scrollTop + 1)) {
                 grid[r] = grid[r - 1]
             }
-            grid[scrollTop] = Array(cols) { TerminalCell(' ', currentStyle.copy(inverse = false)) }
+            grid[scrollTop] = Array(cols) { TerminalCell(" ", currentStyle.copy(inverse = false)) }
         }
     }
 
@@ -429,7 +557,7 @@ class TerminalEmulator(
                 parserState = ParserState.GROUND
             }
             '\u001B' -> parserState = ParserState.OSC_ESC
-            else -> oscBuffer.append(ch)
+            else -> if (oscBuffer.length < 2048) oscBuffer.append(ch)
         }
     }
 
@@ -439,17 +567,37 @@ class TerminalEmulator(
         if (sep > 0) {
             val code = raw.substring(0, sep).toIntOrNull()
             val payload = raw.substring(sep + 1)
-            if (code == 0 || code == 2) {
-                title = payload
-                onTitleChange(payload)
+            when (code) {
+                0, 2 -> {
+                    title = payload
+                    onTitleChange(payload)
+                }
+                7 -> {
+                    // OSC 7: file://hostname/path/to/cwd
+                    val extracted = extractOsc7Path(payload)
+                    if (!extracted.isNullOrBlank()) {
+                        currentWorkingDir = extracted
+                        onCwdChange(extracted)
+                    }
+                }
             }
         }
+    }
+
+    private fun extractOsc7Path(payload: String): String? {
+        if (!payload.startsWith("file://")) return null
+        val withoutScheme = payload.removePrefix("file://")
+        val slashIdx = withoutScheme.indexOf('/')
+        if (slashIdx < 0) return null
+        val encoded = withoutScheme.substring(slashIdx)
+        return runCatching { java.net.URLDecoder.decode(encoded, "UTF-8") }.getOrDefault(encoded)
     }
 
     private fun executeCsi(rawParams: String, finalChar: Char) {
         val isPrivate = rawParams.startsWith("?")
         val clean = rawParams.trimStart('?', '>', '!')
         val params = if (clean.isEmpty()) emptyList() else clean.split(';').map { it.toIntOrNull() ?: 0 }
+
         fun param(index: Int, default: Int): Int {
             val v = params.getOrNull(index) ?: 0
             return if (v == 0) default else v
@@ -459,14 +607,22 @@ class TerminalEmulator(
             when (finalChar) {
                 'h' -> params.forEach { mode ->
                     when (mode) {
+                        1 -> applicationCursorKeys = true
                         25 -> cursorVisible = true
                         47, 1047, 1049 -> switchToAltBuffer(saveCursor = mode == 1049)
+                        1000, 1002, 1003 -> mouseReportingMode = mode
+                        1006 -> sgrMouseMode = true
+                        2004 -> bracketedPasteMode = true
                     }
                 }
                 'l' -> params.forEach { mode ->
                     when (mode) {
+                        1 -> applicationCursorKeys = false
                         25 -> cursorVisible = false
                         47, 1047, 1049 -> switchToMainBuffer(restoreCursor = mode == 1049)
+                        1000, 1002, 1003 -> mouseReportingMode = 0
+                        1006 -> sgrMouseMode = false
+                        2004 -> bracketedPasteMode = false
                     }
                 }
             }
@@ -518,7 +674,7 @@ class TerminalEmulator(
             }
             'J' -> {
                 val mode = params.firstOrNull() ?: 0
-                val blank = TerminalCell(' ', currentStyle.copy(inverse = false))
+                val blank = TerminalCell(" ", currentStyle.copy(inverse = false))
                 when (mode) {
                     0 -> {
                         for (c in cursorCol until cols) grid[cursorRow][c] = blank
@@ -530,13 +686,16 @@ class TerminalEmulator(
                     }
                     2, 3 -> {
                         for (r in 0 until rows) grid[r] = Array(cols) { blank }
-                        if (mode == 3) scrollbackLines.clear()
+                        if (mode == 3) {
+                            scrollbackLines.clear()
+                            scrollbackDirty = true
+                        }
                     }
                 }
             }
             'K' -> {
                 val mode = params.firstOrNull() ?: 0
-                val blank = TerminalCell(' ', currentStyle.copy(inverse = false))
+                val blank = TerminalCell(" ", currentStyle.copy(inverse = false))
                 when (mode) {
                     0 -> for (c in cursorCol until cols) grid[cursorRow][c] = blank
                     1 -> for (c in 0..cursorCol) grid[cursorRow][c] = blank
@@ -568,7 +727,7 @@ class TerminalEmulator(
                     row[c] = row[c - n]
                 }
                 for (c in cursorCol until minOf(cols, cursorCol + n)) {
-                    row[c] = TerminalCell(' ', currentStyle.copy(inverse = false))
+                    row[c] = TerminalCell(" ", currentStyle.copy(inverse = false))
                 }
             }
             'P' -> {
@@ -578,12 +737,12 @@ class TerminalEmulator(
                     row[c] = row[c + n]
                 }
                 for (c in maxOf(cursorCol, cols - n) until cols) {
-                    row[c] = TerminalCell(' ', currentStyle.copy(inverse = false))
+                    row[c] = TerminalCell(" ", currentStyle.copy(inverse = false))
                 }
             }
             'X' -> {
                 val n = param(0, 1)
-                val blank = TerminalCell(' ', currentStyle.copy(inverse = false))
+                val blank = TerminalCell(" ", currentStyle.copy(inverse = false))
                 for (c in cursorCol until minOf(cols, cursorCol + n)) {
                     grid[cursorRow][c] = blank
                 }
@@ -707,6 +866,10 @@ class TerminalEmulator(
         scrollBottom = rows - 1
         currentStyle = CellStyle()
         cursorVisible = true
+        bracketedPasteMode = false
+        applicationCursorKeys = false
+        mouseReportingMode = 0
+        sgrMouseMode = false
         pendingWrap = false
     }
 
@@ -718,22 +881,69 @@ class TerminalEmulator(
                 cells = row.toList()
             )
         }
+        if (scrollbackDirty) {
+            cachedScrollbackList = scrollbackLines.toList()
+            scrollbackDirty = false
+        }
         return TerminalScreenSnapshot(
             cols = cols,
             rows = rows,
-            scrollback = if (useAltBuffer) emptyList() else scrollbackLines.toList(),
+            scrollback = if (useAltBuffer) emptyList() else cachedScrollbackList,
             screen = screenLines,
             cursorRow = cursorRow,
             cursorCol = cursorCol,
             cursorVisible = cursorVisible,
             isAlternateScreen = useAltBuffer,
+            bracketedPasteMode = bracketedPasteMode,
+            applicationCursorKeys = applicationCursorKeys,
+            mouseReportingEnabled = mouseReportingMode != 0,
+            sgrMouseMode = sgrMouseMode,
             title = title,
+            currentWorkingDir = currentWorkingDir,
             revision = revision
         )
     }
 
-    private fun emitSnapshot() {
+    private fun emitSnapshot(force: Boolean = false) {
+        val now = System.nanoTime()
+        // 16ms frame coalescing prevents GC & Compose recomposition storms during heavy burst output
+        if (!force && (now - lastEmitNanos) < 16_000_000L) {
+            hasPendingChanges = true
+            return
+        }
+        lastEmitNanos = now
+        hasPendingChanges = false
         revision++
         _snapshot.value = buildSnapshot()
+    }
+
+    companion object {
+        fun codePointWidth(cp: Int): Int {
+            // Combining marks & zero-width joiners
+            val type = Character.getType(cp)
+            if (type == Character.NON_SPACING_MARK.toInt() ||
+                type == Character.ENCLOSING_MARK.toInt() ||
+                cp == 0x200D || cp == 0xFE0E || cp == 0xFE0F
+            ) return 0
+
+            // Emoji & East Asian Wide / Fullwidth ranges
+            if (cp >= 0x1F300 ||
+                cp in 0x1100..0x115F ||
+                cp in 0x2329..0x232A ||
+                cp in 0x2600..0x27BF ||
+                cp in 0x2E80..0x303E ||
+                cp in 0x3041..0x33FF ||
+                cp in 0x3400..0x4DBF ||
+                cp in 0x4E00..0xA4CF ||
+                cp in 0xAC00..0xD7A3 ||
+                cp in 0xF900..0xFAFF ||
+                cp in 0xFE10..0xFE19 ||
+                cp in 0xFE30..0xFE6F ||
+                cp in 0xFF00..0xFF60 ||
+                cp in 0xFFE0..0xFFE6
+            ) return 2
+
+            return 1
+        }
     }
 }

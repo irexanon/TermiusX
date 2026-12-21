@@ -1,6 +1,7 @@
 package com.termiusx.data.repository
 
 import com.termiusx.data.local.AppDatabase
+import com.termiusx.data.local.CommandHistoryEntity
 import com.termiusx.data.local.ConnectionProtocol
 import com.termiusx.data.local.HostEntity
 import com.termiusx.data.local.HostGroupEntity
@@ -9,9 +10,11 @@ import com.termiusx.data.local.KeychainEntryType
 import com.termiusx.data.local.KnownHostEntity
 import com.termiusx.data.local.PortForwardEntity
 import com.termiusx.data.local.ProxyType
+import com.termiusx.data.local.RecentConnectionEntity
 import com.termiusx.data.local.SessionLogEntity
 import com.termiusx.data.local.SnippetEntity
 import com.termiusx.security.VaultCrypto
+import com.termiusx.ssh.SshConfigParser
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -35,18 +38,6 @@ data class ResolvedHostConfig(
 )
 
 @JsonClass(generateAdapter = true)
-data class VaultBackupPayload(
-    val version: Int = 1,
-    val exportedAt: Long = System.currentTimeMillis(),
-    val groups: List<HostGroupEntity> = emptyList(),
-    val hosts: List<HostEntity> = emptyList(),
-    val keychain: List<KeychainBackupItem> = emptyList(),
-    val snippets: List<SnippetEntity> = emptyList(),
-    val portForwards: List<PortForwardEntity> = emptyList(),
-    val knownHosts: List<KnownHostEntity> = emptyList()
-)
-
-@JsonClass(generateAdapter = true)
 data class KeychainBackupItem(
     val id: Long,
     val label: String,
@@ -60,6 +51,18 @@ data class KeychainBackupItem(
     val createdAt: Long
 )
 
+@JsonClass(generateAdapter = true)
+data class VaultBackupPayload(
+    val schemaVersion: Int = 2,
+    val exportedAt: Long = System.currentTimeMillis(),
+    val groups: List<HostGroupEntity>,
+    val hosts: List<HostEntity>,
+    val keychain: List<KeychainBackupItem>,
+    val snippets: List<SnippetEntity>,
+    val portForwards: List<PortForwardEntity>,
+    val knownHosts: List<KnownHostEntity>
+)
+
 class VaultRepository(private val db: AppDatabase) {
     private val groupDao = db.hostGroupDao()
     private val hostDao = db.hostDao()
@@ -68,8 +71,12 @@ class VaultRepository(private val db: AppDatabase) {
     private val portForwardDao = db.portForwardDao()
     private val knownHostDao = db.knownHostDao()
     private val sessionLogDao = db.sessionLogDao()
+    private val commandHistoryDao = db.commandHistoryDao()
+    private val recentConnectionDao = db.recentConnectionDao()
 
-    private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val moshi: Moshi = Moshi.Builder()
+        .add(KotlinJsonAdapterFactory())
+        .build()
 
     val groups: Flow<List<HostGroupEntity>> = groupDao.observeAll()
     val hosts: Flow<List<HostEntity>> = hostDao.observeAll()
@@ -78,12 +85,18 @@ class VaultRepository(private val db: AppDatabase) {
     val portForwards: Flow<List<PortForwardEntity>> = portForwardDao.observeAll()
     val knownHosts: Flow<List<KnownHostEntity>> = knownHostDao.observeAll()
     val sessionLogs: Flow<List<SessionLogEntity>> = sessionLogDao.observeAll()
+    val commandHistory: Flow<List<CommandHistoryEntity>> = commandHistoryDao.observeRecent()
+    val recentConnections: Flow<List<RecentConnectionEntity>> = recentConnectionDao.observeRecent()
 
     suspend fun saveGroup(group: HostGroupEntity): Long = groupDao.upsert(group)
     suspend fun setGroupExpanded(id: Long, expanded: Boolean) = groupDao.setExpanded(id, expanded)
     suspend fun deleteGroup(group: HostGroupEntity) = groupDao.delete(group)
 
-    suspend fun saveHost(host: HostEntity, rawPassword: String?, rawProxyPassword: String?): Long {
+    suspend fun saveHost(
+        host: HostEntity,
+        rawPassword: String? = null,
+        rawProxyPassword: String? = null
+    ): Long {
         val encPass = when {
             rawPassword == null -> host.encryptedPassword
             rawPassword.isEmpty() -> ""
@@ -102,23 +115,30 @@ class VaultRepository(private val db: AppDatabase) {
         )
     }
 
-    suspend fun touchHostConnected(hostId: Long) =
-        hostDao.touchLastConnected(hostId, System.currentTimeMillis())
-
     suspend fun deleteHost(host: HostEntity) = hostDao.delete(host)
+    suspend fun deleteHostsByIds(ids: List<Long>) {
+        if (ids.isNotEmpty()) hostDao.deleteByIds(ids)
+    }
+
+    suspend fun moveHostsToGroup(ids: List<Long>, groupId: Long?) {
+        if (ids.isNotEmpty()) hostDao.moveHostsToGroup(ids, groupId)
+    }
+
+    suspend fun setHostFavorite(id: Long, favorite: Boolean) = hostDao.setFavorite(id, favorite)
     suspend fun getHostById(id: Long): HostEntity? = hostDao.getById(id)
+    suspend fun touchHostConnected(id: Long) = hostDao.touchLastConnected(id, System.currentTimeMillis())
 
     suspend fun saveKeychain(
         entry: KeychainEntity,
-        rawSecret: String?,
-        rawPassphrase: String?
+        rawSecret: String? = null,
+        rawPassphrase: String? = null
     ): Long {
         val encSecret = when {
             rawSecret == null -> entry.encryptedSecret
             rawSecret.isEmpty() -> ""
             else -> VaultCrypto.encrypt(rawSecret)
         }
-        val encPass = when {
+        val encPassphrase = when {
             rawPassphrase == null -> entry.encryptedPassphrase
             rawPassphrase.isEmpty() -> ""
             else -> VaultCrypto.encrypt(rawPassphrase)
@@ -126,20 +146,25 @@ class VaultRepository(private val db: AppDatabase) {
         return keychainDao.upsert(
             entry.copy(
                 encryptedSecret = encSecret,
-                encryptedPassphrase = encPass
+                encryptedPassphrase = encPassphrase
             )
         )
     }
 
-    suspend fun deleteKeychain(entry: KeychainEntity) = keychainDao.delete(entry)
-
-    fun decryptSecret(encrypted: String): String = VaultCrypto.decrypt(encrypted)
+    suspend fun deleteKeychain(entry: KeychainEntity) {
+        if (entry.keystoreAlias.isNotBlank()) {
+            VaultCrypto.deleteHardwareKey(entry.keystoreAlias)
+        }
+        keychainDao.delete(entry)
+    }
 
     suspend fun saveSnippet(snippet: SnippetEntity): Long = snippetDao.upsert(snippet)
     suspend fun deleteSnippet(snippet: SnippetEntity) = snippetDao.delete(snippet)
 
     suspend fun savePortForward(rule: PortForwardEntity): Long = portForwardDao.upsert(rule)
     suspend fun deletePortForward(rule: PortForwardEntity) = portForwardDao.delete(rule)
+    suspend fun getAutoStartTunnelsForHost(hostId: Long): List<PortForwardEntity> =
+        portForwardDao.getAutoStartForHost(hostId)
 
     suspend fun findKnownHost(address: String, port: Int): KnownHostEntity? =
         knownHostDao.findByHostAndPort(address, port)
@@ -173,15 +198,76 @@ class VaultRepository(private val db: AppDatabase) {
     suspend fun deleteSessionLog(log: SessionLogEntity) = sessionLogDao.delete(log)
     suspend fun clearSessionLogs() = sessionLogDao.clearAll()
 
+    suspend fun recordCommandHistory(command: String, hostId: Long?) {
+        val cleaned = command.trim()
+        if (cleaned.length < 2 || cleaned.length > 512) return
+        val existing = commandHistoryDao.findByCommand(cleaned)
+        commandHistoryDao.upsert(
+            CommandHistoryEntity(
+                id = existing?.id ?: 0,
+                command = cleaned,
+                hostId = hostId ?: existing?.hostId,
+                usedAt = System.currentTimeMillis(),
+                useCount = (existing?.useCount ?: 0) + 1
+            )
+        )
+    }
+
+    suspend fun clearCommandHistory() = commandHistoryDao.clearAll()
+
+    suspend fun recordRecentConnection(
+        label: String,
+        targetSpec: String,
+        protocol: ConnectionProtocol,
+        hostId: Long?
+    ) {
+        val existing = recentConnectionDao.findExisting(targetSpec, protocol.name)
+        recentConnectionDao.upsert(
+            RecentConnectionEntity(
+                id = existing?.id ?: 0,
+                label = label.ifBlank { targetSpec },
+                targetSpec = targetSpec,
+                protocol = protocol.name,
+                hostId = hostId,
+                connectedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun clearRecentConnections() = recentConnectionDao.clearAll()
+
+    suspend fun importSshConfig(rawConfig: String): Int {
+        val parsed = SshConfigParser.parseSshConfig(rawConfig)
+        if (parsed.isEmpty()) return 0
+        val existing = hostDao.getAllOnce()
+        var imported = 0
+        parsed.forEach { candidate ->
+            val duplicate = existing.any {
+                it.address.equals(candidate.address, ignoreCase = true) &&
+                    it.label.equals(candidate.label, ignoreCase = true) &&
+                    (it.port ?: 22) == (candidate.port ?: 22)
+            }
+            if (!duplicate) {
+                hostDao.upsert(candidate)
+                imported++
+            }
+        }
+        return imported
+    }
+
+    suspend fun exportSshConfig(): String {
+        return SshConfigParser.exportSshConfig(hostDao.getAllOnce())
+    }
+
     suspend fun resolveHostConfig(host: HostEntity, fallbackThemeId: String): ResolvedHostConfig {
         val allGroups = groupDao.getAllOnce().associateBy { it.id }
-        val groupChain = buildList {
-            var cursor = host.groupId?.let { allGroups[it] }
-            val visited = mutableSetOf<Long>()
-            while (cursor != null && visited.add(cursor.id)) {
-                add(cursor)
-                cursor = cursor.parentGroupId?.let { allGroups[it] }
-            }
+        val groupChain = mutableListOf<HostGroupEntity>()
+        var cursorId = host.groupId
+        val visited = mutableSetOf<Long>()
+        while (cursorId != null && visited.add(cursorId)) {
+            val g = allGroups[cursorId] ?: break
+            groupChain.add(g)
+            cursorId = g.parentGroupId
         }
 
         val protocol = runCatching { ConnectionProtocol.valueOf(host.protocol) }
@@ -197,28 +283,20 @@ class VaultRepository(private val db: AppDatabase) {
 
         val effectiveKeychainId = host.keychainId
             ?: groupChain.firstNotNullOfOrNull { it.defaultKeychainId }
-
         val keychainEntry = effectiveKeychainId?.let { keychainDao.getById(it) }
-        val inlinePassword = VaultCrypto.decrypt(host.encryptedPassword)
 
+        val inlinePassword = VaultCrypto.decrypt(host.encryptedPassword)
         val keychainPassword = if (keychainEntry?.entryType == KeychainEntryType.PASSWORD.name) {
             VaultCrypto.decrypt(keychainEntry.encryptedSecret)
-        } else {
-            ""
-        }
-
+        } else ""
         val effectivePassword = inlinePassword.ifEmpty { keychainPassword }
 
         val privateKey = if (keychainEntry?.entryType == KeychainEntryType.SSH_KEY.name) {
             VaultCrypto.decrypt(keychainEntry.encryptedSecret)
-        } else {
-            ""
-        }
+        } else ""
         val passphrase = if (keychainEntry?.entryType == KeychainEntryType.SSH_KEY.name) {
             VaultCrypto.decrypt(keychainEntry.encryptedPassphrase)
-        } else {
-            ""
-        }
+        } else ""
 
         val effectiveJumpHostId = host.jumpHostId
             ?: groupChain.firstNotNullOfOrNull { it.defaultJumpHostId }
@@ -240,7 +318,6 @@ class VaultRepository(private val db: AppDatabase) {
 
         val proxyType = runCatching { ProxyType.valueOf(host.proxyType) }.getOrDefault(ProxyType.NONE)
         val proxyPassword = VaultCrypto.decrypt(host.encryptedProxyPassword)
-
         val finalUsername = effectiveUsername.ifBlank {
             keychainEntry?.username?.takeIf { it.isNotBlank() } ?: "root"
         }
@@ -271,20 +348,23 @@ class VaultRepository(private val db: AppDatabase) {
                 encryptedProxyPassword = VaultCrypto.decrypt(h.encryptedProxyPassword)
             )
         }
-        val keysList = keychainDao.getAllOnce().map { k ->
-            KeychainBackupItem(
-                id = k.id,
-                label = k.label,
-                entryType = k.entryType,
-                username = k.username,
-                algorithm = k.algorithm,
-                publicKey = k.publicKey,
-                fingerprintSha256 = k.fingerprintSha256,
-                plaintextSecret = VaultCrypto.decrypt(k.encryptedSecret),
-                plaintextPassphrase = VaultCrypto.decrypt(k.encryptedPassphrase),
-                createdAt = k.createdAt
-            )
-        }
+        // Hardware-backed AndroidKeyStore keys cannot be extracted, so skip private material for them.
+        val keysList = keychainDao.getAllOnce()
+            .filter { it.entryType != KeychainEntryType.HARDWARE_KEY.name }
+            .map { k ->
+                KeychainBackupItem(
+                    id = k.id,
+                    label = k.label,
+                    entryType = k.entryType,
+                    username = k.username,
+                    algorithm = k.algorithm,
+                    publicKey = k.publicKey,
+                    fingerprintSha256 = k.fingerprintSha256,
+                    plaintextSecret = VaultCrypto.decrypt(k.encryptedSecret),
+                    plaintextPassphrase = VaultCrypto.decrypt(k.encryptedPassphrase),
+                    createdAt = k.createdAt
+                )
+            }
         val payload = VaultBackupPayload(
             groups = groupsList,
             hosts = hostsList,
@@ -302,10 +382,16 @@ class VaultRepository(private val db: AppDatabase) {
         val payload = moshi.adapter(VaultBackupPayload::class.java).fromJson(json)
             ?: error("Empty vault backup")
 
+        val existingGroups = groupDao.getAllOnce()
+        val existingHosts = hostDao.getAllOnce()
+        val existingKeys = keychainDao.getAllOnce()
+        val existingSnippets = snippetDao.getAllOnce()
+
         val groupIdMap = mutableMapOf<Long, Long>()
         payload.groups.forEach { g ->
-            val newId = groupDao.upsert(g.copy(id = 0, parentGroupId = null))
-            groupIdMap[g.id] = newId
+            val match = existingGroups.firstOrNull { it.name.equals(g.name, ignoreCase = true) }
+            val id = match?.id ?: groupDao.upsert(g.copy(id = 0, parentGroupId = null))
+            groupIdMap[g.id] = id
         }
         payload.groups.forEach { g ->
             val mappedParent = g.parentGroupId?.let { groupIdMap[it] }
@@ -316,73 +402,94 @@ class VaultRepository(private val db: AppDatabase) {
         }
 
         val keychainIdMap = mutableMapOf<Long, Long>()
+        var importedCount = 0
         payload.keychain.forEach { k ->
-            val newId = keychainDao.upsert(
-                KeychainEntity(
-                    id = 0,
-                    label = k.label,
-                    entryType = k.entryType,
-                    username = k.username,
-                    algorithm = k.algorithm,
-                    publicKey = k.publicKey,
-                    fingerprintSha256 = k.fingerprintSha256,
-                    encryptedSecret = VaultCrypto.encrypt(k.plaintextSecret),
-                    encryptedPassphrase = VaultCrypto.encrypt(k.plaintextPassphrase),
-                    createdAt = k.createdAt
+            val match = existingKeys.firstOrNull {
+                it.label == k.label && it.fingerprintSha256 == k.fingerprintSha256 && it.fingerprintSha256.isNotBlank()
+            }
+            if (match != null) {
+                keychainIdMap[k.id] = match.id
+            } else {
+                val newId = keychainDao.upsert(
+                    KeychainEntity(
+                        id = 0,
+                        label = k.label,
+                        entryType = k.entryType,
+                        username = k.username,
+                        algorithm = k.algorithm,
+                        publicKey = k.publicKey,
+                        fingerprintSha256 = k.fingerprintSha256,
+                        encryptedSecret = VaultCrypto.encrypt(k.plaintextSecret),
+                        encryptedPassphrase = VaultCrypto.encrypt(k.plaintextPassphrase),
+                        createdAt = k.createdAt
+                    )
                 )
-            )
-            keychainIdMap[k.id] = newId
+                keychainIdMap[k.id] = newId
+                importedCount++
+            }
         }
 
         val snippetIdMap = mutableMapOf<Long, Long>()
         payload.snippets.forEach { s ->
-            val newId = snippetDao.upsert(s.copy(id = 0))
-            snippetIdMap[s.id] = newId
+            val match = existingSnippets.firstOrNull { it.title == s.title && it.command == s.command }
+            if (match != null) {
+                snippetIdMap[s.id] = match.id
+            } else {
+                val newId = snippetDao.upsert(s.copy(id = 0))
+                snippetIdMap[s.id] = newId
+                importedCount++
+            }
         }
 
         val hostIdMap = mutableMapOf<Long, Long>()
         payload.hosts.forEach { h ->
-            val newId = hostDao.upsert(
-                h.copy(
-                    id = 0,
-                    groupId = h.groupId?.let { groupIdMap[it] },
-                    keychainId = h.keychainId?.let { keychainIdMap[it] },
-                    jumpHostId = null,
-                    startupSnippetId = h.startupSnippetId?.let { snippetIdMap[it] },
-                    encryptedPassword = VaultCrypto.encrypt(h.encryptedPassword),
-                    encryptedProxyPassword = VaultCrypto.encrypt(h.encryptedProxyPassword)
-                )
-            )
-            hostIdMap[h.id] = newId
-        }
-        payload.hosts.forEach { h ->
-            val mappedJump = h.jumpHostId?.let { hostIdMap[it] }
-            if (mappedJump != null) {
-                val mappedId = hostIdMap[h.id] ?: return@forEach
-                hostDao.upsert(
+            val match = existingHosts.firstOrNull {
+                it.label == h.label && it.address == h.address && it.port == h.port && it.username == h.username
+            }
+            if (match != null) {
+                hostIdMap[h.id] = match.id
+            } else {
+                val newId = hostDao.upsert(
                     h.copy(
-                        id = mappedId,
+                        id = 0,
                         groupId = h.groupId?.let { groupIdMap[it] },
                         keychainId = h.keychainId?.let { keychainIdMap[it] },
-                        jumpHostId = mappedJump,
+                        jumpHostId = null,
                         startupSnippetId = h.startupSnippetId?.let { snippetIdMap[it] },
                         encryptedPassword = VaultCrypto.encrypt(h.encryptedPassword),
                         encryptedProxyPassword = VaultCrypto.encrypt(h.encryptedProxyPassword)
                     )
                 )
+                hostIdMap[h.id] = newId
+                importedCount++
+            }
+        }
+        payload.hosts.forEach { h ->
+            val mappedJump = h.jumpHostId?.let { hostIdMap[it] }
+            val mappedId = hostIdMap[h.id]
+            if (mappedJump != null && mappedId != null) {
+                hostDao.getById(mappedId)?.let { stored ->
+                    hostDao.upsert(stored.copy(jumpHostId = mappedJump))
+                }
             }
         }
 
+        val existingPfs = portForwardDao.getAllOnce()
         payload.portForwards.forEach { pf ->
             val mappedHost = hostIdMap[pf.hostId] ?: return@forEach
-            portForwardDao.upsert(pf.copy(id = 0, hostId = mappedHost))
+            val dup = existingPfs.any { it.hostId == mappedHost && it.bindPort == pf.bindPort && it.type == pf.type }
+            if (!dup) {
+                portForwardDao.upsert(pf.copy(id = 0, hostId = mappedHost))
+                importedCount++
+            }
         }
-
         payload.knownHosts.forEach { kh ->
-            knownHostDao.upsert(kh.copy(id = 0))
+            val existingKh = knownHostDao.findByHostAndPort(kh.hostAddress, kh.port)
+            if (existingKh == null) {
+                knownHostDao.upsert(kh.copy(id = 0))
+            }
         }
-
-        return payload.hosts.size + payload.keychain.size + payload.snippets.size
+        return importedCount
     }
 
     companion object {

@@ -2,9 +2,11 @@ package com.termiusx.ssh
 
 import android.content.Context
 import android.util.Base64
+import com.termiusx.data.local.KeychainEntryType
 import com.termiusx.data.local.ProxyType
 import com.termiusx.data.repository.ResolvedHostConfig
 import com.termiusx.data.repository.VaultRepository
+import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.ProxyHTTP
@@ -15,6 +17,7 @@ import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
@@ -30,6 +33,21 @@ data class HostKeyVerificationPrompt(
     val isMismatchWarning: Boolean,
     val previousFingerprint: String? = null,
     val decision: CompletableDeferred<Boolean> = CompletableDeferred()
+)
+
+data class KeyboardInteractivePrompt(
+    val hostLabel: String,
+    val title: String,
+    val instruction: String,
+    val prompts: List<String>,
+    val echoFlags: List<Boolean>,
+    val response: CompletableDeferred<Array<String>?> = CompletableDeferred()
+)
+
+data class RemoteExecResult(
+    val exitCode: Int,
+    val stdout: String,
+    val stderr: String
 )
 
 interface ConnectionTransport {
@@ -73,7 +91,6 @@ class TelnetTransport(
     override val outputStream: OutputStream = socket.getOutputStream()
 
     override fun resizePty(cols: Int, rows: Int) {
-        // Send Telnet NAWS (Negotiate About Window Size) subnegotiation
         runCatching {
             if (!socket.isClosed) {
                 val packet = byteArrayOf(
@@ -101,10 +118,7 @@ class LocalShellTransport(
     override val inputStream: InputStream = process.inputStream
     override val outputStream: OutputStream = process.outputStream
 
-    override fun resizePty(cols: Int, rows: Int) {
-        // Standard Android ProcessBuilder pipes do not expose ioctl TIOCSWINSZ without JNI;
-        // stty columns/rows hint can be ignored silently to keep prompt clean.
-    }
+    override fun resizePty(cols: Int, rows: Int) = Unit
 
     override fun isConnected(): Boolean = runCatching { process.isAlive }.getOrDefault(false)
 
@@ -114,11 +128,14 @@ class LocalShellTransport(
 }
 
 object SshConnectionEngine {
+
     suspend fun openSshSessionChain(
         config: ResolvedHostConfig,
         repository: VaultRepository,
         fallbackThemeId: String,
+        defaultCompression: Boolean = false,
         onVerifyHostKey: suspend (HostKeyVerificationPrompt) -> Boolean,
+        onKeyboardInteractive: suspend (KeyboardInteractivePrompt) -> Array<String>? = { null },
         visitedIds: MutableSet<Long> = mutableSetOf()
     ): Pair<List<Session>, Session> = withContext(Dispatchers.IO) {
         SshSecurityInit.ensureInitialized()
@@ -136,7 +153,9 @@ object SshConnectionEngine {
                 config = jumpConfig,
                 repository = repository,
                 fallbackThemeId = fallbackThemeId,
+                defaultCompression = defaultCompression,
                 onVerifyHostKey = onVerifyHostKey,
+                onKeyboardInteractive = onKeyboardInteractive,
                 visitedIds = visitedIds
             )
             sessions.addAll(jumpChain)
@@ -151,14 +170,17 @@ object SshConnectionEngine {
         }
 
         val jsch = JSch()
-        if (config.decryptedPrivateKey.isNotBlank()) {
+        val kc = config.effectiveKeychain
+        if (kc != null && kc.entryType == KeychainEntryType.HARDWARE_KEY.name && kc.keystoreAlias.isNotBlank()) {
+            jsch.addIdentity(HardwareKeyIdentity(kc.keystoreAlias, kc.label), null)
+        } else if (config.decryptedPrivateKey.isNotBlank()) {
             val passphraseBytes = config.decryptedPassphrase
                 .takeIf { it.isNotEmpty() }
                 ?.toByteArray(Charsets.UTF_8)
             jsch.addIdentity(
-                config.effectiveKeychain?.label ?: "key_${config.host.id}",
+                kc?.label ?: "key_${config.host.id}",
                 config.decryptedPrivateKey.toByteArray(Charsets.UTF_8),
-                config.effectiveKeychain?.publicKey?.takeIf { it.isNotBlank() }?.toByteArray(Charsets.UTF_8),
+                kc?.publicKey?.takeIf { it.isNotBlank() }?.toByteArray(Charsets.UTF_8),
                 passphraseBytes
             )
         }
@@ -191,9 +213,32 @@ object SshConnectionEngine {
 
         session.setConfig("PreferredAuthentications", "publickey,keyboard-interactive,password")
         session.setConfig("StrictHostKeyChecking", "yes")
+
+        if (config.host.compressionEnabled || defaultCompression) {
+            session.setConfig("compression.s2c", "zlib@openssh.com,zlib,none")
+            session.setConfig("compression.c2s", "zlib@openssh.com,zlib,none")
+            session.setConfig("compression_level", "6")
+        }
+
+        if (config.host.legacyAlgorithms) {
+            session.setConfig(
+                "kex",
+                "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1,diffie-hellman-group1-sha1"
+            )
+            session.setConfig(
+                "server_host_key",
+                "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+            )
+            session.setConfig(
+                "PubkeyAcceptedAlgorithms",
+                "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+            )
+        }
+
         session.serverAliveInterval = (config.host.keepAliveSeconds.coerceAtLeast(10)) * 1000
         session.serverAliveCountMax = 3
 
+        var passwordSentViaKbdInt = false
         session.userInfo = object : UserInfo, UIKeyboardInteractive {
             override fun getPassphrase(): String = config.decryptedPassphrase
             override fun getPassword(): String = config.effectivePassword
@@ -201,6 +246,7 @@ object SshConnectionEngine {
             override fun promptPassphrase(message: String?): Boolean = config.decryptedPassphrase.isNotEmpty()
             override fun promptYesNo(message: String?): Boolean = false
             override fun showMessage(message: String?) = Unit
+
             override fun promptKeyboardInteractive(
                 destination: String?,
                 name: String?,
@@ -208,8 +254,29 @@ object SshConnectionEngine {
                 prompt: Array<out String>?,
                 echo: BooleanArray?
             ): Array<String>? {
-                if (prompt == null || config.effectivePassword.isEmpty()) return null
-                return Array(prompt.size) { config.effectivePassword }
+                if (prompt == null || prompt.isEmpty()) return emptyArray()
+                // Single plain password challenge can auto-fill saved password once;
+                // 2FA / OTP / multi-prompt challenges always prompt user interactively.
+                val isSinglePasswordPrompt = prompt.size == 1 &&
+                    !passwordSentViaKbdInt &&
+                    config.effectivePassword.isNotEmpty() &&
+                    prompt[0].lowercase().contains("password") &&
+                    !prompt[0].lowercase().contains("verification") &&
+                    !prompt[0].lowercase().contains("otp") &&
+                    !prompt[0].lowercase().contains("code") &&
+                    !prompt[0].lowercase().contains("token")
+                if (isSinglePasswordPrompt) {
+                    passwordSentViaKbdInt = true
+                    return arrayOf(config.effectivePassword)
+                }
+                val interactivePrompt = KeyboardInteractivePrompt(
+                    hostLabel = config.host.label.ifBlank { config.host.address },
+                    title = name?.takeIf { it.isNotBlank() } ?: "Authentication Challenge",
+                    instruction = instruction.orEmpty(),
+                    prompts = prompt.map { it },
+                    echoFlags = prompt.indices.map { i -> echo?.getOrNull(i) ?: false }
+                )
+                return kotlinx.coroutines.runBlocking { onKeyboardInteractive(interactivePrompt) }
             }
         }
 
@@ -288,8 +355,9 @@ object SshConnectionEngine {
             override fun getHostKey(host: String?, type: String?): Array<com.jcraft.jsch.HostKey> = emptyArray()
         }
 
+        val timeoutMs = (config.host.connectTimeoutSec.coerceIn(5, 120)) * 1000
         try {
-            session.connect(15_000)
+            session.connect(timeoutMs)
         } catch (t: Throwable) {
             sessions.asReversed().forEach { runCatching { it.disconnect() } }
             throw t
@@ -304,13 +372,17 @@ object SshConnectionEngine {
         fallbackThemeId: String,
         cols: Int,
         rows: Int,
-        onVerifyHostKey: suspend (HostKeyVerificationPrompt) -> Boolean
+        defaultCompression: Boolean = false,
+        onVerifyHostKey: suspend (HostKeyVerificationPrompt) -> Boolean,
+        onKeyboardInteractive: suspend (KeyboardInteractivePrompt) -> Array<String>? = { null }
     ): SshTransport = withContext(Dispatchers.IO) {
         val (chain, primary) = openSshSessionChain(
             config = config,
             repository = repository,
             fallbackThemeId = fallbackThemeId,
-            onVerifyHostKey = onVerifyHostKey
+            defaultCompression = defaultCompression,
+            onVerifyHostKey = onVerifyHostKey,
+            onKeyboardInteractive = onKeyboardInteractive
         )
         val channel = try {
             val ch = primary.openChannel("shell") as ChannelShell
@@ -331,23 +403,108 @@ object SshConnectionEngine {
         }
 
         config.effectiveStartupSnippet?.let { snippet ->
-            val cmd = snippet.command.trimEnd()
-            if (cmd.isNotEmpty()) {
-                val out = channel.outputStream
-                out.write("$cmd\n".toByteArray(Charsets.UTF_8))
-                out.flush()
+            val vars = SshConfigParser.extractSnippetVariables(snippet.command)
+            if (vars.isEmpty()) {
+                val cmd = snippet.command.trimEnd()
+                if (cmd.isNotEmpty()) {
+                    val out = channel.outputStream
+                    out.write("$cmd\n".toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
             }
         }
-
         SshTransport(chain, primary, channel)
+    }
+
+    /**
+     * Executes a one-shot command on a remote SSH host via ChannelExec (used for multi-host snippet runner).
+     */
+    suspend fun execCommandOnHost(
+        config: ResolvedHostConfig,
+        repository: VaultRepository,
+        fallbackThemeId: String,
+        command: String,
+        defaultCompression: Boolean = false,
+        onVerifyHostKey: suspend (HostKeyVerificationPrompt) -> Boolean,
+        onKeyboardInteractive: suspend (KeyboardInteractivePrompt) -> Array<String>? = { null }
+    ): RemoteExecResult = withContext(Dispatchers.IO) {
+        val (chain, primary) = openSshSessionChain(
+            config = config,
+            repository = repository,
+            fallbackThemeId = fallbackThemeId,
+            defaultCompression = defaultCompression,
+            onVerifyHostKey = onVerifyHostKey,
+            onKeyboardInteractive = onKeyboardInteractive
+        )
+        try {
+            val channel = primary.openChannel("exec") as ChannelExec
+            channel.setCommand(command)
+            val stdoutBuf = ByteArrayOutputStream()
+            val stderrBuf = ByteArrayOutputStream()
+            channel.outputStream = stdoutBuf
+            channel.setErrStream(stderrBuf)
+            val input = channel.inputStream
+            channel.connect(10_000)
+            val readBuf = ByteArray(4096)
+            while (true) {
+                val n = input.read(readBuf)
+                if (n > 0) {
+                    stdoutBuf.write(readBuf, 0, n)
+                } else if (channel.isClosed) {
+                    break
+                } else {
+                    Thread.sleep(40)
+                }
+            }
+            val exitCode = channel.exitStatus
+            channel.disconnect()
+            RemoteExecResult(
+                exitCode = exitCode,
+                stdout = stdoutBuf.toString(Charsets.UTF_8.name()),
+                stderr = stderrBuf.toString(Charsets.UTF_8.name())
+            )
+        } finally {
+            chain.asReversed().forEach { runCatching { it.disconnect() } }
+        }
+    }
+
+    /**
+     * Appends an OpenSSH public key safely into ~/.ssh/authorized_keys on the target host (ssh-copy-id).
+     */
+    suspend fun exportPublicKeyToHost(
+        publicKeyOpenSsh: String,
+        config: ResolvedHostConfig,
+        repository: VaultRepository,
+        fallbackThemeId: String,
+        onVerifyHostKey: suspend (HostKeyVerificationPrompt) -> Boolean,
+        onKeyboardInteractive: suspend (KeyboardInteractivePrompt) -> Array<String>? = { null }
+    ): RemoteExecResult {
+        val cleaned = publicKeyOpenSsh.trim().replace("\n", "").replace("\r", "")
+        require(cleaned.isNotBlank()) { "Public key is empty" }
+        val b64Key = Base64.encodeToString(cleaned.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val cmd = """
+            umask 077 && mkdir -p ~/.ssh && chmod 700 ~/.ssh &&
+            KEY="$(printf '%s' '$b64Key' | base64 -d)" &&
+            touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys &&
+            (grep -qxF "${'$'}KEY" ~/.ssh/authorized_keys || printf '%s\n' "${'$'}KEY" >> ~/.ssh/authorized_keys)
+        """.trimIndent().replace("\n", " ")
+        return execCommandOnHost(
+            config = config,
+            repository = repository,
+            fallbackThemeId = fallbackThemeId,
+            command = cmd,
+            onVerifyHostKey = onVerifyHostKey,
+            onKeyboardInteractive = onKeyboardInteractive
+        )
     }
 
     suspend fun openTelnet(
         address: String,
-        port: Int
+        port: Int,
+        timeoutSec: Int = 12
     ): TelnetTransport = withContext(Dispatchers.IO) {
         val socket = Socket()
-        socket.connect(InetSocketAddress(address.trim(), port), 12_000)
+        socket.connect(InetSocketAddress(address.trim(), port), timeoutSec.coerceIn(5, 60) * 1000)
         socket.tcpNoDelay = true
         TelnetTransport(socket)
     }
@@ -371,7 +528,7 @@ object SshConnectionEngine {
     }
 
     private fun guessKeyType(keyBlob: ByteArray): String {
-        val header = runCatching {
+        return runCatching {
             if (keyBlob.size > 4) {
                 val len = ((keyBlob[0].toInt() and 0xFF) shl 24) or
                     ((keyBlob[1].toInt() and 0xFF) shl 16) or
@@ -382,7 +539,6 @@ object SshConnectionEngine {
                 } else "ssh-key"
             } else "ssh-key"
         }.getOrDefault("ssh-key")
-        return header
     }
 
     fun formatConnectionError(t: Throwable): String {
@@ -397,9 +553,11 @@ object SshConnectionEngine {
             t is java.net.ConnectException || "connection refused" in combined ->
                 "Connection refused by remote host."
             "auth fail" in combined || "userauth" in combined ->
-                "Authentication failed. Verify username, password, or SSH key."
+                "Authentication failed. Verify username, password, 2FA code, or SSH key."
             "reject hostkey" in combined || "hostkey has been changed" in combined || "host key" in combined ->
                 "Host key verification rejected."
+            "algorithm negotiation fail" in combined ->
+                "SSH algorithm mismatch. Try enabling Legacy Algorithms in host settings."
             raw.isNotBlank() -> raw
             else -> "Connection failed"
         }

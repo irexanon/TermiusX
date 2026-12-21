@@ -2,6 +2,7 @@ package com.termiusx.ui.terminal
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,10 +35,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
@@ -48,15 +53,22 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,13 +76,17 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,6 +96,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -88,12 +105,15 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termiusx.data.local.ConnectionProtocol
 import com.termiusx.data.local.SnippetEntity
+import com.termiusx.ssh.SshConfigParser
 import com.termiusx.terminal.SessionStatus
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.components.EmptyOrFilteredState
@@ -114,6 +134,7 @@ fun TerminalWorkspaceScreen(
 ) {
     val tabs by viewModel.sessionManager.terminalTabs.collectAsStateWithLifecycle()
     val activeTabId by viewModel.sessionManager.activeTerminalTabId.collectAsStateWithLifecycle()
+    val broadcastTabIds by viewModel.sessionManager.broadcastTabIds.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val hosts by viewModel.hosts.collectAsStateWithLifecycle()
     val keychain by viewModel.keychain.collectAsStateWithLifecycle()
@@ -132,14 +153,38 @@ fun TerminalWorkspaceScreen(
     var showHistorySheet by remember { mutableStateOf(false) }
     var showThemeSheet by remember { mutableStateOf(false) }
     var showQuickConnect by remember { mutableStateOf(false) }
+    var showBroadcastPicker by remember { mutableStateOf(false) }
     var broadcastSnippet by remember { mutableStateOf<SnippetEntity?>(null) }
+    var pendingVarSnippet by remember { mutableStateOf<Pair<SnippetEntity, List<String>?>?>(null) }
+
+    // Search & Selection state
+    var showSearchBar by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchCursorIdx by remember { mutableIntStateOf(0) }
+
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedLines by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.lastOrNull()
     val activeEmulator = activeTab?.let { viewModel.sessionManager.getEmulator(it.id) }
     val activeScheme = TerminalThemes.byId(activeTab?.themeId ?: prefs.defaultThemeId)
     val selectedFontOption = TerminalFontOption.fromId(prefs.terminalFontId)
 
-    // Empty Terminal Workspace State (Scaffold already provides system bar padding here)
+    val activeSnapshot = activeEmulator?.snapshot?.collectAsStateWithLifecycle()?.value
+    val searchMatches = remember(searchQuery, activeSnapshot?.revision) {
+        if (searchQuery.isBlank() || activeEmulator == null) emptyList()
+        else activeEmulator.searchLines(searchQuery)
+    }
+    LaunchedEffect(searchMatches.size, searchQuery) {
+        searchCursorIdx = if (searchMatches.isEmpty()) 0 else searchCursorIdx.coerceIn(0, searchMatches.lastIndex)
+    }
+    val focusedMatchLine = searchMatches.getOrNull(searchCursorIdx)
+
+    LaunchedEffect(activeTab?.id) {
+        selectionMode = false
+        selectedLines = emptySet()
+    }
+
     if (activeTab == null || activeEmulator == null) {
         Box(
             modifier = Modifier
@@ -174,7 +219,6 @@ fun TerminalWorkspaceScreen(
             }
         }
     } else {
-        // Active Terminal Session — Full-bleed Termius layout with bottom tab bar & scheme-matched ribbon
         val isLightScheme = activeScheme.background.luminance() > 0.5f
         val controlPillBg = lerp(
             activeScheme.background,
@@ -192,6 +236,7 @@ fun TerminalWorkspaceScreen(
             if (isLightScheme) 0.06f else 0.08f
         )
         val controlFg = activeScheme.foreground
+        val isBroadcastActive = broadcastTabIds.isNotEmpty() && activeTab.id in broadcastTabIds
 
         Column(
             modifier = Modifier
@@ -208,6 +253,173 @@ fun TerminalWorkspaceScreen(
                     color = activeScheme.cursor,
                     trackColor = activeScheme.background
                 )
+            }
+
+            // Live Broadcast Input Mode Banner
+            AnimatedVisibility(visible = isBroadcastActive) {
+                Surface(
+                    color = activeScheme.cursor.copy(alpha = 0.22f),
+                    contentColor = activeScheme.cursor,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Campaign,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Broadcast Active • Typing into ${broadcastTabIds.size} sessions",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { showBroadcastPicker = true }) {
+                            Text("Tabs", color = activeScheme.cursor)
+                        }
+                        TextButton(onClick = { viewModel.sessionManager.clearBroadcastMode() }) {
+                            Text("Stop", color = activeScheme.cursor)
+                        }
+                    }
+                }
+            }
+
+            // In-Terminal Search Bar
+            AnimatedVisibility(visible = showSearchBar) {
+                Surface(
+                    color = controlPillBg,
+                    contentColor = controlFg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = null,
+                            tint = activeScheme.cursor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = {
+                                searchQuery = it
+                                searchCursorIdx = 0
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = controlFg,
+                                fontFamily = selectedFontOption.fontFamily,
+                                fontSize = 14.sp
+                            ),
+                            cursorBrush = SolidColor(activeScheme.cursor),
+                            decorationBox = { inner ->
+                                Box(Modifier.fillMaxWidth()) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            "Search scrollback…",
+                                            color = controlFg.copy(alpha = 0.5f),
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    inner()
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("term_search_input")
+                        )
+                        Text(
+                            text = if (searchMatches.isEmpty()) "0/0" else "${searchCursorIdx + 1}/${searchMatches.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = controlFg.copy(alpha = 0.78f)
+                        )
+                        IconButton(
+                            onClick = {
+                                if (searchMatches.isNotEmpty()) {
+                                    searchCursorIdx = (searchCursorIdx - 1 + searchMatches.size) % searchMatches.size
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous match", tint = controlFg)
+                        }
+                        IconButton(
+                            onClick = {
+                                if (searchMatches.isNotEmpty()) {
+                                    searchCursorIdx = (searchCursorIdx + 1) % searchMatches.size
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next match", tint = controlFg)
+                        }
+                        IconButton(onClick = {
+                            showSearchBar = false
+                            searchQuery = ""
+                        }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Close search", tint = controlFg)
+                        }
+                    }
+                }
+            }
+
+            // Text Selection Action Bar
+            AnimatedVisibility(visible = selectionMode) {
+                Surface(
+                    color = controlPillBg,
+                    contentColor = controlFg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Tap lines to select (${selectedLines.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = controlFg,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                val snap = activeEmulator.snapshot.value
+                                val combined = snap.scrollback + snap.screen
+                                val text = selectedLines.sorted()
+                                    .mapNotNull { combined.getOrNull(it)?.plainText() }
+                                    .joinToString("\n")
+                                if (text.isNotBlank()) {
+                                    clipboard.setText(AnnotatedString(text))
+                                    viewModel.postMessage("Copied ${selectedLines.size} line(s)")
+                                }
+                                selectionMode = false
+                                selectedLines = emptySet()
+                            },
+                            enabled = selectedLines.isNotEmpty()
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Copy")
+                        }
+                        TextButton(onClick = {
+                            selectionMode = false
+                            selectedLines = emptySet()
+                        }) {
+                            Text("Done")
+                        }
+                    }
+                }
             }
 
             // Inline disconnected / error banner with one-tap reconnect
@@ -288,13 +500,22 @@ fun TerminalWorkspaceScreen(
                     gestureTrackpadEnabled = prefs.gestureTrackpadEnabled,
                     ctrlLatched = ctrlLatched,
                     altLatched = altLatched,
+                    searchQuery = if (showSearchBar) searchQuery else "",
+                    focusedMatchLine = if (showSearchBar) focusedMatchLine?.absoluteLineIndex else null,
+                    selectionMode = selectionMode,
+                    selectedLineIndices = selectedLines,
+                    onToggleSelectLine = { idx ->
+                        selectedLines = if (idx in selectedLines) selectedLines - idx else selectedLines + idx
+                    },
                     onConsumeModifiers = {
                         ctrlLatched = false
                         altLatched = false
                     },
                     onSendInput = { input ->
-                        val record = input == "\r"
-                        viewModel.sessionManager.sendToTerminal(activeTab.id, input, recordHistory = record)
+                        viewModel.sessionManager.sendToTerminal(activeTab.id, input)
+                    },
+                    onSendArrow = { dir ->
+                        viewModel.sessionManager.sendArrowKey(activeTab.id, dir)
                     },
                     onResizePty = { cols, rows ->
                         viewModel.sessionManager.resizeTerminal(activeTab.id, cols, rows)
@@ -307,7 +528,7 @@ fun TerminalWorkspaceScreen(
                 )
             }
 
-            // Termius-style Bottom Floating Session Pill Bar: [<] [active tabs...] [+] [grid]
+            // Bottom Floating Session Pill Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -334,6 +555,7 @@ fun TerminalWorkspaceScreen(
                 ) {
                     tabs.forEach { tab ->
                         val selected = tab.id == activeTab.id
+                        val inBroadcast = tab.id in broadcastTabIds
                         val dotColor = when (tab.status) {
                             SessionStatus.CONNECTED -> activeScheme.cursor
                             SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
@@ -350,6 +572,10 @@ fun TerminalWorkspaceScreen(
                                 .height(40.dp)
                                 .clip(RoundedCornerShape(13.dp))
                                 .background(pillBg)
+                                .then(
+                                    if (inBroadcast) Modifier.border(1.dp, activeScheme.cursor, RoundedCornerShape(13.dp))
+                                    else Modifier
+                                )
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = ripple(color = activeScheme.cursor),
@@ -397,7 +623,7 @@ fun TerminalWorkspaceScreen(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 180.dp)
+                                modifier = Modifier.widthIn(max = 175.dp)
                             )
 
                             Spacer(Modifier.width(2.dp))
@@ -447,23 +673,26 @@ fun TerminalWorkspaceScreen(
                 )
             }
 
-            // Cohesive Termius Extra Keyboard Ribbon (pure terminal keys — zero overlapping Tools icons)
             ExtraKeyboardBar(
                 colorScheme = activeScheme,
                 fontFamily = selectedFontOption.fontFamily,
                 ctrlLatched = ctrlLatched,
                 altLatched = altLatched,
                 hapticEnabled = prefs.hapticFeedback,
+                customExtraKeys = prefs.customExtraKeys,
                 onToggleCtrl = { ctrlLatched = !ctrlLatched },
                 onToggleAlt = { altLatched = !altLatched },
                 onSendSequence = { seq ->
                     viewModel.sessionManager.sendToTerminal(activeTab.id, seq)
+                },
+                onSendArrow = { dir ->
+                    viewModel.sessionManager.sendArrowKey(activeTab.id, dir)
                 }
             )
         }
     }
 
-    // Termius Grid Tools Sheet (all terminal actions cleanly grouped)
+    // Terminal Tools Sheet
     if (showToolsSheet && activeTab != null) {
         ModalBottomSheet(
             onDismissRequest = { showToolsSheet = false },
@@ -488,8 +717,9 @@ fun TerminalWorkspaceScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val cwdSuffix = activeTab.currentWorkingDir.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                         Text(
-                            text = "${activeTab.subtitle} • ${activeTab.status.label}",
+                            text = "${activeTab.subtitle} • ${activeTab.status.label}$cwdSuffix",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -511,8 +741,6 @@ fun TerminalWorkspaceScreen(
                     }
                 }
 
-                Spacer(Modifier.height(4.dp))
-
                 val canOpenSftp = activeTab.hostId != null &&
                     (activeTab.protocol == ConnectionProtocol.SSH || activeTab.protocol == ConnectionProtocol.RESILIENT_SSH)
 
@@ -521,16 +749,98 @@ fun TerminalWorkspaceScreen(
                         add(
                             TerminalToolAction(
                                 icon = Icons.Filled.FolderOpen,
-                                label = "Open SFTP",
+                                label = if (activeTab.currentWorkingDir.isNotBlank()) "SFTP Here" else "Open SFTP",
                                 tint = extras.statusSftp,
                                 testTag = "btn_switch_to_sftp"
                             ) {
                                 val host = hosts.firstOrNull { it.id == activeTab.hostId }
                                 if (host != null) {
-                                    viewModel.openSftpForHost(host)
+                                    viewModel.openSftpForHost(host, activeTab.currentWorkingDir.ifBlank { null })
                                     showToolsSheet = false
                                     onOpenSftpWorkspace()
                                 }
+                            }
+                        )
+                    }
+                    add(
+                        TerminalToolAction(
+                            icon = Icons.Filled.Search,
+                            label = "Search",
+                            tint = MaterialTheme.colorScheme.primary,
+                            testTag = "btn_term_search"
+                        ) {
+                            showToolsSheet = false
+                            showSearchBar = true
+                        }
+                    )
+                    add(
+                        TerminalToolAction(
+                            icon = Icons.Filled.SelectAll,
+                            label = "Select Text",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            testTag = "btn_term_select"
+                        ) {
+                            showToolsSheet = false
+                            selectionMode = true
+                            selectedLines = emptySet()
+                        }
+                    )
+                    add(
+                        TerminalToolAction(
+                            icon = Icons.Filled.ContentPaste,
+                            label = "Paste",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            testTag = "btn_tools_paste"
+                        ) {
+                            val clip = clipboard.getText()?.text
+                            if (!clip.isNullOrEmpty()) {
+                                viewModel.sessionManager.pasteToTerminal(activeTab.id, clip)
+                            } else {
+                                viewModel.postMessage("Clipboard is empty")
+                            }
+                            showToolsSheet = false
+                        }
+                    )
+                    add(
+                        TerminalToolAction(
+                            icon = Icons.Filled.ContentCopy,
+                            label = "Copy All",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            testTag = "btn_tools_copy"
+                        ) {
+                            val txt = activeEmulator?.fullTranscriptText().orEmpty()
+                            if (txt.isNotBlank()) {
+                                clipboard.setText(AnnotatedString(txt))
+                                viewModel.postMessage("Terminal transcript copied")
+                            }
+                            showToolsSheet = false
+                        }
+                    )
+                    add(
+                        TerminalToolAction(
+                            icon = Icons.Filled.Tab,
+                            label = "Clone Tab",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            testTag = "btn_tools_clone"
+                        ) {
+                            viewModel.sessionManager.cloneTerminalTab(
+                                activeTab.id,
+                                prefs.defaultThemeId,
+                                prefs.autoRecordLogs
+                            )
+                            showToolsSheet = false
+                        }
+                    )
+                    if (tabs.size > 1) {
+                        add(
+                            TerminalToolAction(
+                                icon = Icons.Filled.Campaign,
+                                label = if (broadcastTabIds.isNotEmpty()) "Broadcast On" else "Broadcast",
+                                tint = if (broadcastTabIds.isNotEmpty()) activeScheme.cursor else MaterialTheme.colorScheme.primary,
+                                testTag = "btn_tools_broadcast"
+                            ) {
+                                showToolsSheet = false
+                                showBroadcastPicker = true
                             }
                         )
                     }
@@ -569,37 +879,6 @@ fun TerminalWorkspaceScreen(
                     )
                     add(
                         TerminalToolAction(
-                            icon = Icons.Filled.ContentPaste,
-                            label = "Paste",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            testTag = "btn_tools_paste"
-                        ) {
-                            val clip = clipboard.getText()?.text
-                            if (!clip.isNullOrEmpty()) {
-                                viewModel.sessionManager.sendToTerminal(activeTab.id, clip)
-                            } else {
-                                viewModel.postMessage("Clipboard is empty")
-                            }
-                            showToolsSheet = false
-                        }
-                    )
-                    add(
-                        TerminalToolAction(
-                            icon = Icons.Filled.ContentCopy,
-                            label = "Copy Output",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            testTag = "btn_tools_copy"
-                        ) {
-                            val txt = activeEmulator?.fullTranscriptText().orEmpty()
-                            if (txt.isNotBlank()) {
-                                clipboard.setText(AnnotatedString(txt))
-                                viewModel.postMessage("Terminal transcript copied")
-                            }
-                            showToolsSheet = false
-                        }
-                    )
-                    add(
-                        TerminalToolAction(
                             icon = Icons.Filled.FiberManualRecord,
                             label = if (activeTab.isRecordingLog) "Stop Log" else "Record Log",
                             tint = if (activeTab.isRecordingLog) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -629,7 +908,7 @@ fun TerminalWorkspaceScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 320.dp)
+                        .heightIn(max = 360.dp)
                 ) {
                     items(toolActions) { action ->
                         Surface(
@@ -641,7 +920,7 @@ fun TerminalWorkspaceScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 14.dp, horizontal = 8.dp),
+                                    .padding(vertical = 12.dp, horizontal = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -667,6 +946,54 @@ fun TerminalWorkspaceScreen(
         }
     }
 
+    // Live Broadcast Tab Picker
+    if (showBroadcastPicker) {
+        AlertDialog(
+            onDismissRequest = { showBroadcastPicker = false },
+            title = { Text("Live Broadcast Input") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Keystrokes typed into any checked tab will mirror live across all selected sessions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    tabs.forEach { tab ->
+                        val checked = tab.id in broadcastTabIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.sessionManager.toggleBroadcastTab(tab.id) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { viewModel.sessionManager.toggleBroadcastTab(tab.id) }
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(tab.title, style = MaterialTheme.typography.titleSmall)
+                                Text(tab.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showBroadcastPicker = false }) { Text("Done") }
+            },
+            dismissButton = {
+                if (broadcastTabIds.isNotEmpty()) {
+                    TextButton(onClick = {
+                        viewModel.sessionManager.clearBroadcastMode()
+                        showBroadcastPicker = false
+                    }) { Text("Turn Off") }
+                }
+            }
+        )
+    }
+
+    // Snippets Sheet (supports {{variable}} prompt!)
     if (showSnippetsSheet && activeTab != null) {
         ModalBottomSheet(
             onDismissRequest = { showSnippetsSheet = false },
@@ -685,7 +1012,7 @@ fun TerminalWorkspaceScreen(
                 Spacer(Modifier.height(10.dp))
                 if (snippets.isEmpty()) {
                     Text(
-                        text = "No snippets saved yet. Create reusable commands under Snippets in the menu.",
+                        text = "No snippets saved yet. Create reusable commands with {{variables}} under Snippets.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 20.dp)
@@ -699,9 +1026,14 @@ fun TerminalWorkspaceScreen(
                         items(snippets, key = { it.id }) { snip ->
                             Card(
                                 onClick = {
-                                    val payload = if (snip.runImmediately) "${snip.command.trimEnd()}\r" else snip.command
-                                    viewModel.sessionManager.sendToTerminal(activeTab.id, payload, recordHistory = true)
+                                    val vars = SshConfigParser.extractSnippetVariables(snip.command)
                                     showSnippetsSheet = false
+                                    if (vars.isNotEmpty()) {
+                                        pendingVarSnippet = snip to null
+                                    } else {
+                                        val payload = if (snip.runImmediately) "${snip.command.trimEnd()}\r" else snip.command
+                                        viewModel.sessionManager.sendToTerminal(activeTab.id, payload, recordHistory = true)
+                                    }
                                 },
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                                 shape = MaterialTheme.shapes.medium
@@ -760,6 +1092,54 @@ fun TerminalWorkspaceScreen(
         }
     }
 
+    // Snippet Variable Fill Dialog
+    pendingVarSnippet?.let { (snip, targetTabIds) ->
+        val vars = remember(snip) { SshConfigParser.extractSnippetVariables(snip.command) }
+        val values = remember(snip) { mutableStateMapOf<String, String>() }
+        AlertDialog(
+            onDismissRequest = { pendingVarSnippet = null },
+            title = { Text("Fill Snippet Variables") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        snip.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    vars.forEach { v ->
+                        OutlinedTextField(
+                            value = values[v].orEmpty(),
+                            onValueChange = { values[v] = it },
+                            label = { Text(v) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val interpolated = SshConfigParser.interpolateSnippetVariables(snip.command, values)
+                    val payload = if (snip.runImmediately) "${interpolated.trimEnd()}\r" else interpolated
+                    if (targetTabIds != null) {
+                        viewModel.sessionManager.broadcastToTerminals(targetTabIds, payload)
+                    } else if (activeTab != null) {
+                        viewModel.sessionManager.sendToTerminal(activeTab.id, payload, recordHistory = true)
+                    }
+                    pendingVarSnippet = null
+                }) {
+                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Run")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingVarSnippet = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Command History Sheet (with Save-to-Snippets button!)
     if (showHistorySheet && activeTab != null) {
         ModalBottomSheet(
             onDismissRequest = { showHistorySheet = false },
@@ -785,11 +1165,7 @@ fun TerminalWorkspaceScreen(
                             onClick = { viewModel.clearCommandHistory() },
                             modifier = Modifier.testTag("btn_clear_cmd_history")
                         ) {
-                            Icon(
-                                Icons.Filled.DeleteSweep,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Clear")
                         }
@@ -798,7 +1174,7 @@ fun TerminalWorkspaceScreen(
                 Spacer(Modifier.height(8.dp))
                 if (commandHistory.isEmpty()) {
                     Text(
-                        text = "No commands recorded yet. Commands you run in any terminal tab appear here for quick replay.",
+                        text = "Commands you execute in any terminal session are saved locally for instant replay.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 24.dp)
@@ -807,7 +1183,7 @@ fun TerminalWorkspaceScreen(
                     LazyColumn(
                         contentPadding = PaddingValues(bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.height(300.dp)
+                        modifier = Modifier.height(320.dp)
                     ) {
                         items(commandHistory) { cmd ->
                             Surface(
@@ -821,7 +1197,7 @@ fun TerminalWorkspaceScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(14.dp),
+                                        .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
@@ -835,8 +1211,28 @@ fun TerminalWorkspaceScreen(
                                         text = cmd,
                                         fontFamily = JetBrainsMonoFamily,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    IconButton(onClick = {
+                                        viewModel.saveSnippet(
+                                            SnippetEntity(
+                                                title = cmd.take(28),
+                                                command = cmd,
+                                                packageTag = "History",
+                                                runImmediately = true
+                                            )
+                                        )
+                                    }) {
+                                        Icon(
+                                            Icons.Filled.BookmarkAdd,
+                                            contentDescription = "Save to snippets",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -881,10 +1277,10 @@ fun TerminalWorkspaceScreen(
             snippet = snip,
             tabs = tabs,
             onDismiss = { broadcastSnippet = null },
-            onExecute = { ids ->
-                val payload = if (snip.runImmediately) "${snip.command.trimEnd()}\r" else snip.command
-                viewModel.sessionManager.broadcastToTerminals(ids, payload)
+            onExecute = { ids, renderedCommand ->
                 broadcastSnippet = null
+                val payload = if (snip.runImmediately) "${renderedCommand.trimEnd()}\r" else renderedCommand
+                viewModel.sessionManager.broadcastToTerminals(ids, payload)
             }
         )
     }
