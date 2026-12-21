@@ -321,8 +321,8 @@ fun SettingsScreen(
 
     pendingExportUri?.let { uri ->
         PassphrasePromptDialog(
-            title = "Encrypt Vault Backup",
-            description = "Choose a strong passphrase (at least 6 characters) to encrypt your .tvault backup file.",
+            title = "Export Backup",
+            description = "Choose a passphrase (at least 6 characters) to protect your backup file.",
             confirmLabel = "Export",
             requireConfirmation = true,
             onDismiss = { pendingExportUri = null },
@@ -335,8 +335,8 @@ fun SettingsScreen(
 
     pendingImportUri?.let { uri ->
         PassphrasePromptDialog(
-            title = "Restore Vault Backup",
-            description = "Enter the passphrase used when creating this .tvault backup.",
+            title = "Restore Backup",
+            description = "Enter the passphrase used when creating this backup file.",
             confirmLabel = "Restore",
             requireConfirmation = false,
             onDismiss = { pendingImportUri = null },
@@ -626,7 +626,7 @@ private fun MainSettingsDirectory(
                     subtitle = if (deviceSupportsBiometric) {
                         "Require fingerprint, face, or device PIN on launch"
                     } else {
-                        "Set up a device lock in Android Settings or use Vault PIN below"
+                        "Set up a screen lock in Android Settings or use App Passcode below"
                     },
                     checked = prefs.biometricLockEnabled && deviceSupportsBiometric,
                     enabled = deviceSupportsBiometric,
@@ -645,9 +645,9 @@ private fun MainSettingsDirectory(
                             shape = CircleShape
                         )
                     },
-                    title = "Standalone Vault PIN",
-                    subtitle = if (hasPin) "4–6 digit PBKDF2 PIN enabled — tap to change or remove"
-                    else "Add an app-only PIN independent of device lock",
+                    title = "App Passcode",
+                    subtitle = if (hasPin) "Passcode enabled — tap to change or remove"
+                    else "Add a 4–6 digit passcode to lock the app",
                     trailingBadge = if (hasPin) "ON" else null,
                     onClick = onOpenPinSetup,
                     testTag = "btn_vault_pin"
@@ -719,7 +719,7 @@ private fun MainSettingsDirectory(
                             )
                         },
                         title = "Lock $appName Now",
-                        subtitle = "Immediately lock your encrypted vault",
+                        subtitle = "Lock the app immediately",
                         onClick = onLockNow,
                         testTag = "btn_lock_now"
                     )
@@ -728,8 +728,8 @@ private fun MainSettingsDirectory(
 
             Spacer(Modifier.height(22.dp))
 
-            // 5. VAULT & DATA
-            SectionHeading("Vault & Portability", modifier = Modifier.padding(bottom = 8.dp))
+            // 5. BACKUP & IMPORT
+            SectionHeading("Backup & Import", modifier = Modifier.padding(bottom = 8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 SettingsNavigationRow(
                     index = 0,
@@ -896,7 +896,7 @@ private fun MainSettingsDirectory(
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "100% Offline Encrypted SSH • SFTP • Terminal",
+                            text = "SSH • SFTP • Terminal",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1335,14 +1335,14 @@ private fun VaultPinSetupDialog(
         shape = RoundedCornerShape(28.dp),
         title = {
             Text(
-                if (hasExistingPin) "Manage Vault PIN" else "Set Vault PIN",
+                if (hasExistingPin) "Manage Passcode" else "Set App Passcode",
                 style = MaterialTheme.typography.headlineSmall
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Choose a 4 to 6 digit PIN stored as a salted PBKDF2-HMAC-SHA256 hash on device.",
+                    "Choose a 4 to 6 digit passcode to lock the app on this device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

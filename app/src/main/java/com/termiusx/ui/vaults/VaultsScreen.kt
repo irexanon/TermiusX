@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -31,12 +32,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -71,6 +74,7 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.VpnKey
@@ -129,6 +133,7 @@ import com.termiusx.data.local.HostGroupEntity
 import com.termiusx.data.local.RecentConnectionEntity
 import com.termiusx.data.preferences.HostSortMode
 import com.termiusx.terminal.SessionStatus
+import com.termiusx.terminal.TerminalTabState
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.VaultCategory
 import com.termiusx.ui.components.ConfirmDestructiveDialog
@@ -327,18 +332,20 @@ fun VaultsScreen(
                         modifier = Modifier.weight(1f)
                     )
 
-                    IconButton(
-                        onClick = {
-                            showSearchBar = !showSearchBar
-                            if (!showSearchBar) viewModel.updateSearchQuery("")
-                        },
-                        modifier = Modifier.testTag("btn_toggle_search")
-                    ) {
-                        Icon(
-                            imageVector = if (showSearchBar) Icons.Filled.Close else Icons.Filled.Search,
-                            contentDescription = if (showSearchBar) "Close search" else "Search",
-                            tint = if (showSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (selectedCategory != VaultCategory.HOSTS) {
+                        IconButton(
+                            onClick = {
+                                showSearchBar = !showSearchBar
+                                if (!showSearchBar) viewModel.updateSearchQuery("")
+                            },
+                            modifier = Modifier.testTag("btn_toggle_search")
+                        ) {
+                            Icon(
+                                imageVector = if (showSearchBar) Icons.Filled.Close else Icons.Filled.Search,
+                                contentDescription = if (showSearchBar) "Close search" else "Search",
+                                tint = if (showSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
 
                     if (selectedCategory == VaultCategory.HOSTS) {
@@ -439,9 +446,16 @@ fun VaultsScreen(
                 }
             }
 
-            // Search Bar when toggled
+            // Always-accessible Search & Quick Connect bar on Hosts; toggleable search on other sections
+            val showInlineBar = selectedCategory == VaultCategory.HOSTS && !bulkSelectMode
+            val canQuickConnectInline = selectedCategory == VaultCategory.HOSTS &&
+                searchQuery.trim().let { q ->
+                    q.contains('@') || q.contains('.') || q.contains(':') ||
+                        q.startsWith("ssh ", true) || q.startsWith("telnet ", true)
+                }
+
             AnimatedVisibility(
-                visible = showSearchBar,
+                visible = showInlineBar || showSearchBar,
                 enter = if (reducedMotion) fadeIn(tween(0)) else expandVertically() + fadeIn(),
                 exit = if (reducedMotion) fadeOut(tween(0)) else shrinkVertically() + fadeOut()
             ) {
@@ -450,22 +464,22 @@ fun VaultsScreen(
                     shape = CircleShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .height(50.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .height(48.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(start = 18.dp, end = 6.dp),
+                            .padding(start = 16.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            Icons.Filled.Search,
+                            imageVector = if (canQuickConnectInline) Icons.Filled.Bolt else Icons.Filled.Search,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (canQuickConnectInline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(10.dp))
                         BasicTextField(
                             value = searchQuery,
                             onValueChange = { viewModel.updateSearchQuery(it) },
@@ -476,21 +490,58 @@ fun VaultsScreen(
                                 fontFamily = MaterialTheme.typography.bodyLarge.fontFamily
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = if (canQuickConnectInline) ImeAction.Go else ImeAction.Search
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onGo = {
+                                    if (canQuickConnectInline) {
+                                        viewModel.setPendingQuickConnect(searchQuery.trim())
+                                        viewModel.updateSearchQuery("")
+                                    }
+                                }
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("vault_search_input"),
                             decorationBox = { inner ->
                                 if (searchQuery.isEmpty()) {
                                     Text(
-                                        "Search ${selectedCategory.label.lowercase()}…",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        if (selectedCategory == VaultCategory.HOSTS) {
+                                            "Search or connect (user@host)…"
+                                        } else {
+                                            "Search ${selectedCategory.label.lowercase()}…"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 inner()
                             }
                         )
+                        if (canQuickConnectInline) {
+                            Surface(
+                                onClick = {
+                                    viewModel.setPendingQuickConnect(searchQuery.trim())
+                                    viewModel.updateSearchQuery("")
+                                },
+                                color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .padding(end = 2.dp)
+                                    .testTag("btn_inline_quick_connect")
+                            ) {
+                                Text(
+                                    text = "Connect",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { viewModel.updateSearchQuery("") }) {
                                 Icon(Icons.Filled.Close, contentDescription = "Clear search")
@@ -545,6 +596,7 @@ fun VaultsScreen(
                     HostsSection(
                         hosts = hosts,
                         groups = groups,
+                        activeTerminalTabs = activeTerminalTabs,
                         recentConnections = recentConnections,
                         searchQuery = searchQuery,
                         selectedTag = selectedTag,
@@ -567,8 +619,19 @@ fun VaultsScreen(
                         },
                         onToggleGroup = { viewModel.toggleGroupExpanded(it) },
                         onEditGroup = { editingGroup = it },
+                        onResumeActiveTab = { tabId ->
+                            viewModel.sessionManager.selectTerminalTab(tabId)
+                            onOpenTerminalWorkspace()
+                        },
+                        onCloseActiveTab = { tabId ->
+                            viewModel.sessionManager.closeTerminalTab(tabId)
+                        },
                         onConnectHost = { host ->
-                            viewModel.connectHost(host)
+                            viewModel.connectHost(host, forceNewTab = false)
+                            onOpenTerminalWorkspace()
+                        },
+                        onConnectNewTab = { host ->
+                            viewModel.connectHost(host, forceNewTab = true)
                             onOpenTerminalWorkspace()
                         },
                         onReconnectRecent = { recent ->
@@ -859,6 +922,7 @@ private fun parseCustomAccentColor(hex: String): Color? {
 private fun HostsSection(
     hosts: List<HostEntity>,
     groups: List<HostGroupEntity>,
+    activeTerminalTabs: List<TerminalTabState>,
     recentConnections: List<RecentConnectionEntity>,
     searchQuery: String,
     selectedTag: String?,
@@ -872,7 +936,10 @@ private fun HostsSection(
     onClearFilters: () -> Unit,
     onToggleGroup: (HostGroupEntity) -> Unit,
     onEditGroup: (HostGroupEntity) -> Unit,
+    onResumeActiveTab: (String) -> Unit,
+    onCloseActiveTab: (String) -> Unit,
     onConnectHost: (HostEntity) -> Unit,
+    onConnectNewTab: (HostEntity) -> Unit,
     onReconnectRecent: (RecentConnectionEntity) -> Unit,
     onClearRecents: () -> Unit,
     onOpenSftp: (HostEntity) -> Unit,
@@ -883,6 +950,18 @@ private fun HostsSection(
     onInspectHost: (HostEntity) -> Unit,
     onNewHost: () -> Unit
 ) {
+    val activeHostStatusMap = remember(activeTerminalTabs) {
+        buildMap<Long, SessionStatus> {
+            activeTerminalTabs.forEach { tab ->
+                val hid = tab.hostId ?: return@forEach
+                val prev = this[hid]
+                if (prev == null || tab.status == SessionStatus.CONNECTED) {
+                    this[hid] = tab.status
+                }
+            }
+        }
+    }
+
     val filteredHosts = remember(hosts, searchQuery, selectedTag, sortMode) {
         val matched = hosts.filter { h ->
             val matchesQuery = searchQuery.isBlank() ||
@@ -926,6 +1005,106 @@ private fun HostsSection(
             ),
             verticalArrangement = Arrangement.Top
         ) {
+            // Live Active Sessions strip — always shows running connections with 1-tap resume & close
+            if (!bulkSelectMode && activeTerminalTabs.isNotEmpty()) {
+                item(key = "active_connections_strip") {
+                    Column(modifier = Modifier.padding(bottom = 14.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(extras.statusConnected)
+                            )
+                            Text(
+                                text = "Active Sessions (${activeTerminalTabs.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            activeTerminalTabs.forEach { tab ->
+                                val dotColor = when (tab.status) {
+                                    SessionStatus.CONNECTED -> extras.statusConnected
+                                    SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
+                                    SessionStatus.ERROR -> MaterialTheme.colorScheme.error
+                                    SessionStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                }
+                                Surface(
+                                    onClick = { onResumeActiveTab(tab.id) },
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    border = BorderStroke(1.dp, dotColor.copy(alpha = 0.45f)),
+                                    shape = RoundedCornerShape(18.dp),
+                                    modifier = Modifier.testTag("active_session_chip_${tab.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.size(14.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clip(CircleShape)
+                                                    .background(dotColor.copy(alpha = 0.25f))
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(dotColor)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.widthIn(max = 155.dp)) {
+                                            Text(
+                                                text = tab.title,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = tab.subtitle.ifBlank { tab.status.label },
+                                                fontFamily = JetBrainsMonoFamily,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(onClick = { onCloseActiveTab(tab.id) }) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Disconnect ${tab.title}",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // Recent Connections Quick Reconnect Strip
             if (!hasActiveFilter && !bulkSelectMode && recentConnections.isNotEmpty()) {
                 item(key = "recent_connections_strip") {
@@ -1056,6 +1235,7 @@ private fun HostsSection(
                                             HostGridRow(
                                                 pair = pair,
                                                 groupMap = groupMap,
+                                                activeHostStatusMap = activeHostStatusMap,
                                                 isExpandedScreen = isExpandedScreen,
                                                 inspectedHost = inspectedHost,
                                                 bulkSelectMode = bulkSelectMode,
@@ -1066,6 +1246,7 @@ private fun HostsSection(
                                                     else onConnectHost(it)
                                                 },
                                                 onConnect = onConnectHost,
+                                                onConnectNewTab = onConnectNewTab,
                                                 onSftp = onOpenSftp,
                                                 onEdit = onEditHost,
                                                 onDuplicate = onDuplicateHost,
@@ -1080,6 +1261,7 @@ private fun HostsSection(
                                             HostSegmentedRow(
                                                 host = host,
                                                 parentGroup = group,
+                                                liveStatus = activeHostStatusMap[host.id],
                                                 index = idx + 1,
                                                 count = children.size + 1,
                                                 isSelected = if (bulkSelectMode) host.id in selectedBulkIds else (isExpandedScreen && inspectedHost?.id == host.id),
@@ -1090,6 +1272,7 @@ private fun HostsSection(
                                                     else onConnectHost(host)
                                                 },
                                                 onConnect = { onConnectHost(host) },
+                                                onConnectNewTab = { onConnectNewTab(host) },
                                                 onSftp = { onOpenSftp(host) },
                                                 onEdit = { onEditHost(host) },
                                                 onDuplicate = { onDuplicateHost(host) },
@@ -1144,14 +1327,14 @@ private fun HostsSection(
                                 }
                                 Spacer(Modifier.height(18.dp))
                                 Text(
-                                    text = "Add your first server",
+                                    text = "Add your first host",
                                     style = MaterialTheme.typography.headlineSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    text = "Configure SSH, Jump Hosts, Keychain identities, or SFTP. Every secret stays encrypted on your device.",
+                                    text = "Save SSH servers, jump hosts, and SFTP connections for one-tap access.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -1164,7 +1347,7 @@ private fun HostsSection(
                                 ) {
                                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Create SSH Host")
+                                    Text("Add Host")
                                 }
                             }
                         }
@@ -1176,6 +1359,7 @@ private fun HostsSection(
                             HostGridRow(
                                 pair = pair,
                                 groupMap = groupMap,
+                                activeHostStatusMap = activeHostStatusMap,
                                 isExpandedScreen = isExpandedScreen,
                                 inspectedHost = inspectedHost,
                                 bulkSelectMode = bulkSelectMode,
@@ -1186,6 +1370,7 @@ private fun HostsSection(
                                     else onConnectHost(it)
                                 },
                                 onConnect = onConnectHost,
+                                onConnectNewTab = onConnectNewTab,
                                 onSftp = onOpenSftp,
                                 onEdit = onEditHost,
                                 onDuplicate = onDuplicateHost,
@@ -1200,6 +1385,7 @@ private fun HostsSection(
                             HostSegmentedRow(
                                 host = host,
                                 parentGroup = groupMap[host.groupId],
+                                liveStatus = activeHostStatusMap[host.id],
                                 index = idx,
                                 count = ungroupedHosts.size,
                                 isSelected = if (bulkSelectMode) host.id in selectedBulkIds else (isExpandedScreen && inspectedHost?.id == host.id),
@@ -1210,6 +1396,7 @@ private fun HostsSection(
                                     else onConnectHost(host)
                                 },
                                 onConnect = { onConnectHost(host) },
+                                onConnectNewTab = { onConnectNewTab(host) },
                                 onSftp = { onOpenSftp(host) },
                                 onEdit = { onEditHost(host) },
                                 onDuplicate = { onDuplicateHost(host) },
@@ -1370,12 +1557,14 @@ private fun HostsSection(
 private fun HostGridRow(
     pair: List<HostEntity>,
     groupMap: Map<Long, HostGroupEntity>,
+    activeHostStatusMap: Map<Long, SessionStatus>,
     isExpandedScreen: Boolean,
     inspectedHost: HostEntity?,
     bulkSelectMode: Boolean,
     selectedBulkIds: Set<Long>,
     onTap: (HostEntity) -> Unit,
     onConnect: (HostEntity) -> Unit,
+    onConnectNewTab: (HostEntity) -> Unit,
     onSftp: (HostEntity) -> Unit,
     onEdit: (HostEntity) -> Unit,
     onDuplicate: (HostEntity) -> Unit,
@@ -1391,10 +1580,12 @@ private fun HostGridRow(
                 HostGridCard(
                     host = host,
                     parentGroup = groupMap[host.groupId],
+                    liveStatus = activeHostStatusMap[host.id],
                     isSelected = if (bulkSelectMode) host.id in selectedBulkIds else (isExpandedScreen && inspectedHost?.id == host.id),
                     bulkSelectMode = bulkSelectMode,
                     onTap = { onTap(host) },
                     onConnect = { onConnect(host) },
+                    onConnectNewTab = { onConnectNewTab(host) },
                     onSftp = { onSftp(host) },
                     onEdit = { onEdit(host) },
                     onDuplicate = { onDuplicate(host) },
@@ -1413,10 +1604,12 @@ private fun HostGridRow(
 private fun HostGridCard(
     host: HostEntity,
     parentGroup: HostGroupEntity?,
+    liveStatus: SessionStatus?,
     isSelected: Boolean,
     bulkSelectMode: Boolean,
     onTap: () -> Unit,
     onConnect: () -> Unit,
+    onConnectNewTab: () -> Unit,
     onSftp: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
@@ -1428,6 +1621,12 @@ private fun HostGridCard(
     val badge = HostIconStyle.fromId(host.osIcon)
     val customAccent = remember(host.customColorHex) { parseCustomAccentColor(host.customColorHex) }
     val extras = TermiVaultThemeExtras
+    val isLive = liveStatus == SessionStatus.CONNECTED || liveStatus == SessionStatus.CONNECTING || liveStatus == SessionStatus.RECONNECTING
+    val liveDotColor = when (liveStatus) {
+        SessionStatus.CONNECTED -> extras.statusConnected
+        SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
+        else -> null
+    }
     val resolvedUser = host.username.ifBlank {
         parentGroup?.defaultUsername?.takeIf { it.isNotBlank() } ?: "root"
     }
@@ -1435,6 +1634,9 @@ private fun HostGridCard(
     Surface(
         onClick = onTap,
         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        border = if (liveStatus == SessionStatus.CONNECTED) {
+            BorderStroke(1.dp, extras.statusConnected.copy(alpha = 0.45f))
+        } else null,
         shape = RoundedCornerShape(24.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -1450,14 +1652,28 @@ private fun HostGridCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ExpressiveIconMedallion(
-                    icon = badge.icon,
-                    containerColor = customAccent?.copy(alpha = 0.22f) ?: badge.containerFor(extras.isDark),
-                    contentColor = customAccent ?: badge.tintFor(extras.isDark),
-                    size = 44.dp,
-                    iconSize = 22.dp,
-                    shape = RoundedCornerShape(16.dp)
-                )
+                Box {
+                    ExpressiveIconMedallion(
+                        icon = badge.icon,
+                        containerColor = customAccent?.copy(alpha = 0.22f) ?: badge.containerFor(extras.isDark),
+                        contentColor = customAccent ?: badge.tintFor(extras.isDark),
+                        size = 44.dp,
+                        iconSize = 22.dp,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    if (liveDotColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
+                                .padding(2.dp)
+                                .clip(CircleShape)
+                                .background(liveDotColor)
+                        )
+                    }
+                }
 
                 if (bulkSelectMode) {
                     Checkbox(
@@ -1487,8 +1703,10 @@ private fun HostGridCard(
                                 expanded = menuOpen,
                                 protocol = protocol,
                                 isFavorite = host.isFavorite,
+                                isLive = isLive,
                                 onDismiss = { menuOpen = false },
                                 onConnect = onConnect,
+                                onConnectNewTab = onConnectNewTab,
                                 onSftp = onSftp,
                                 onEdit = onEdit,
                                 onDuplicate = onDuplicate,
@@ -1510,12 +1728,16 @@ private fun HostGridCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(end = 10.dp)
             )
-            val sub = "$resolvedUser@${host.address}"
+            val sub = if (liveStatus == SessionStatus.CONNECTED) {
+                "Connected • $resolvedUser@${host.address}"
+            } else {
+                "$resolvedUser@${host.address}"
+            }
             Text(
                 text = sub,
                 fontFamily = JetBrainsMonoFamily,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (liveStatus == SessionStatus.CONNECTED) extras.statusConnected else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(end = 10.dp)
@@ -1528,12 +1750,14 @@ private fun HostGridCard(
 private fun HostSegmentedRow(
     host: HostEntity,
     parentGroup: HostGroupEntity?,
+    liveStatus: SessionStatus?,
     index: Int,
     count: Int,
     isSelected: Boolean,
     bulkSelectMode: Boolean,
     onTap: () -> Unit,
     onConnect: () -> Unit,
+    onConnectNewTab: () -> Unit,
     onSftp: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
@@ -1545,6 +1769,12 @@ private fun HostSegmentedRow(
     val badge = HostIconStyle.fromId(host.osIcon)
     val customAccent = remember(host.customColorHex) { parseCustomAccentColor(host.customColorHex) }
     val extras = TermiVaultThemeExtras
+    val isLive = liveStatus == SessionStatus.CONNECTED || liveStatus == SessionStatus.CONNECTING || liveStatus == SessionStatus.RECONNECTING
+    val liveDotColor = when (liveStatus) {
+        SessionStatus.CONNECTED -> extras.statusConnected
+        SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
+        else -> null
+    }
     val resolvedUser = host.username.ifBlank {
         parentGroup?.defaultUsername?.takeIf { it.isNotBlank() } ?: "root"
     }
@@ -1571,14 +1801,28 @@ private fun HostSegmentedRow(
                 )
                 Spacer(Modifier.width(6.dp))
             }
-            ExpressiveIconMedallion(
-                icon = badge.icon,
-                containerColor = customAccent?.copy(alpha = 0.22f) ?: badge.containerFor(extras.isDark),
-                contentColor = customAccent ?: badge.tintFor(extras.isDark),
-                size = 46.dp,
-                iconSize = 23.dp,
-                shape = RoundedCornerShape(16.dp)
-            )
+            Box {
+                ExpressiveIconMedallion(
+                    icon = badge.icon,
+                    containerColor = customAccent?.copy(alpha = 0.22f) ?: badge.containerFor(extras.isDark),
+                    contentColor = customAccent ?: badge.tintFor(extras.isDark),
+                    size = 46.dp,
+                    iconSize = 23.dp,
+                    shape = RoundedCornerShape(16.dp)
+                )
+                if (liveDotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(liveDotColor)
+                    )
+                }
+            }
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -1594,6 +1838,13 @@ private fun HostSegmentedRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (liveStatus == SessionStatus.CONNECTED) {
+                        StatusPillBadge(
+                            label = "Live",
+                            containerColor = extras.statusConnected.copy(alpha = 0.16f),
+                            contentColor = extras.statusConnected
+                        )
+                    }
                     if (host.isFavorite) {
                         Icon(
                             Icons.Filled.Star,
@@ -1634,8 +1885,10 @@ private fun HostSegmentedRow(
                         expanded = menuOpen,
                         protocol = protocol,
                         isFavorite = host.isFavorite,
+                        isLive = isLive,
                         onDismiss = { menuOpen = false },
                         onConnect = onConnect,
+                        onConnectNewTab = onConnectNewTab,
                         onSftp = onSftp,
                         onEdit = onEdit,
                         onDuplicate = onDuplicate,
@@ -1653,8 +1906,10 @@ private fun HostContextMenu(
     expanded: Boolean,
     protocol: ConnectionProtocol,
     isFavorite: Boolean,
+    isLive: Boolean,
     onDismiss: () -> Unit,
     onConnect: () -> Unit,
+    onConnectNewTab: () -> Unit,
     onSftp: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
@@ -1669,10 +1924,17 @@ private fun HostContextMenu(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         DropdownMenuItem(
-            text = { Text("Connect Terminal") },
+            text = { Text(if (isLive) "Resume Session" else "Connect Terminal") },
             leadingIcon = { Icon(Icons.Filled.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
             onClick = { onDismiss(); onConnect() }
         )
+        if (isLive) {
+            DropdownMenuItem(
+                text = { Text("Open New Tab") },
+                leadingIcon = { Icon(Icons.Filled.Tab, contentDescription = null, tint = MaterialTheme.colorScheme.secondary) },
+                onClick = { onDismiss(); onConnectNewTab() }
+            )
+        }
         if (protocol == ConnectionProtocol.SSH || protocol == ConnectionProtocol.RESILIENT_SSH) {
             DropdownMenuItem(
                 text = { Text("Open SFTP") },

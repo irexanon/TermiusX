@@ -42,8 +42,8 @@ enum class VaultCategory(val label: String) {
     KEYCHAIN("Keychain"),
     PORT_FORWARDING("Port Forwarding"),
     SNIPPETS("Snippets"),
-    KNOWN_HOSTS("Known Hosts"),
-    LOGS("Logs")
+    KNOWN_HOSTS("Trusted Hosts"),
+    LOGS("Session Logs")
 }
 
 enum class MainDestination(val route: String, val label: String) {
@@ -174,14 +174,14 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch(Dispatchers.IO) {
             val hash = VaultCrypto.hashPin(pin)
             prefsRepository.updateAppPinHash(hash)
-            _statusMessage.value = "Vault PIN enabled"
+            _statusMessage.value = "App passcode enabled"
         }
     }
 
     fun clearAppPin() {
         viewModelScope.launch {
             prefsRepository.updateAppPinHash("")
-            _statusMessage.value = "Vault PIN removed"
+            _statusMessage.value = "App passcode removed"
         }
     }
 
@@ -215,7 +215,20 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
 
     // --- Connection Launchers ---
 
-    fun connectHost(host: HostEntity): String {
+    fun connectHost(host: HostEntity, forceNewTab: Boolean = false): String {
+        if (!forceNewTab && host.id > 0) {
+            val activeExisting = sessionManager.terminalTabs.value.firstOrNull { tab ->
+                tab.hostId == host.id && (
+                    tab.status == com.termiusx.terminal.SessionStatus.CONNECTED ||
+                        tab.status == com.termiusx.terminal.SessionStatus.CONNECTING ||
+                        tab.status == com.termiusx.terminal.SessionStatus.RECONNECTING
+                    )
+            }
+            if (activeExisting != null) {
+                sessionManager.selectTerminalTab(activeExisting.id)
+                return activeExisting.id
+            }
+        }
         val prefs = preferences.value
         val proto = runCatching { ConnectionProtocol.valueOf(host.protocol) }.getOrDefault(ConnectionProtocol.SSH)
         val user = host.username.ifBlank { "root" }

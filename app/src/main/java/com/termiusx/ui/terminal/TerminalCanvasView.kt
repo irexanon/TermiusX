@@ -105,11 +105,15 @@ import com.termiusx.terminal.TerminalEmulator
 import com.termiusx.terminal.TerminalLineSnapshot
 import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.TerminalColorScheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val URL_REGEX = Regex("""https?://[^\s<>"'\])]+""", RegexOption.IGNORE_CASE)
+
+// 8-space sentinel prevents Gboard / Samsung Keyboard from exhausting the buffer on rapid or held Backspace.
+private const val IME_SENTINEL = "        "
 
 @Composable
 fun TerminalCanvasView(
@@ -122,14 +126,14 @@ fun TerminalCanvasView(
     doubleTapTabEnabled: Boolean,
     pinchZoomEnabled: Boolean,
     gestureTrackpadEnabled: Boolean,
-    ctrlLatched: Boolean,
-    altLatched: Boolean,
+    ctrlActive: Boolean,
+    altActive: Boolean,
     searchQuery: String = "",
     focusedMatchLine: Int? = null,
     selectionMode: Boolean = false,
     selectedLineIndices: Set<Int> = emptySet(),
     onToggleSelectLine: (Int) -> Unit = {},
-    onConsumeModifiers: () -> Unit,
+    onConsumeOneShotModifiers: () -> Unit,
     onSendInput: (String) -> Unit,
     onSendArrow: (ArrowDirection) -> Unit,
     onResizePty: (cols: Int, rows: Int) -> Unit,
@@ -148,7 +152,7 @@ fun TerminalCanvasView(
         TextStyle(
             fontFamily = fontFamily,
             fontSize = fontSizeSp.sp,
-            lineHeight = (fontSizeSp * 1.32f).sp
+            lineHeight = (fontSizeSp * 1.24f).sp
         )
     }
 
@@ -169,21 +173,31 @@ fun TerminalCanvasView(
     var trackpadGear by remember { mutableIntStateOf(1) }
     var currentZoomFont by remember(fontSizeSp) { mutableFloatStateOf(fontSizeSp) }
     var detectedUrl by remember { mutableStateOf<String?>(null) }
+    var hasInitializedSize by remember { mutableStateOf(false) }
 
-    val sentinel = "\u200B"
     var proxyField by remember {
-        mutableStateOf(TextFieldValue(text = sentinel, selection = TextRange(sentinel.length)))
+        mutableStateOf(
+            TextFieldValue(
+                text = IME_SENTINEL,
+                selection = TextRange(IME_SENTINEL.length)
+            )
+        )
     }
 
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val allLines = remember(snapshot.revision) {
-        snapshot.scrollback + snapshot.screen
+    val allLines = remember(snapshot.revision, snapshot.isAlternateScreen) {
+        if (snapshot.isAlternateScreen) snapshot.screen else snapshot.scrollback + snapshot.screen
     }
-    val isNearBottom by remember(allLines.size) {
+    val scrollbackOffset = if (snapshot.isAlternateScreen) 0 else snapshot.scrollback.size
+
+    val isNearBottom by remember(allLines.size, snapshot.isAlternateScreen) {
         derivedStateOf {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            allLines.isEmpty() || lastVisible >= (allLines.size - 5).coerceAtLeast(0)
+            if (snapshot.isAlternateScreen) true
+            else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                allLines.isEmpty() || lastVisible >= (allLines.size - 5).coerceAtLeast(0)
+            }
         }
     }
     var stickToBottom by remember { mutableStateOf(true) }
@@ -194,15 +208,19 @@ fun TerminalCanvasView(
     }
 
     LaunchedEffect(focusedMatchLine) {
-        if (focusedMatchLine != null && focusedMatchLine in allLines.indices) {
+        if (focusedMatchLine != null && !snapshot.isAlternateScreen && focusedMatchLine in allLines.indices) {
             stickToBottom = false
             listState.animateScrollToItem(focusedMatchLine)
         }
     }
 
-    LaunchedEffect(snapshot.revision, allLines.size) {
-        if (allLines.isNotEmpty() && stickToBottom && focusedMatchLine == null) {
-            listState.scrollToItem((allLines.size - 1).coerceAtLeast(0))
+    LaunchedEffect(snapshot.revision, allLines.size, snapshot.isAlternateScreen) {
+        if (allLines.isNotEmpty()) {
+            if (snapshot.isAlternateScreen) {
+                listState.scrollToItem(0)
+            } else if (stickToBottom && focusedMatchLine == null) {
+                listState.scrollToItem((allLines.size - 1).coerceAtLeast(0))
+            }
         }
     }
 
@@ -232,7 +250,13 @@ fun TerminalCanvasView(
                         }
                     }
                 }
-                .pointerInput(doubleTapTabEnabled, selectionMode, snapshot.mouseReportingEnabled, snapshot.sgrMouseMode) {
+                .pointerInput(
+                    doubleTapTabEnabled,
+                    selectionMode,
+                    snapshot.mouseReportingEnabled,
+                    snapshot.sgrMouseMode,
+                    snapshot.isAlternateScreen
+                ) {
                     detectTapGestures(
                         onTap = { offset ->
                             if (selectionMode) return@detectTapGestures
@@ -249,21 +273,19 @@ fun TerminalCanvasView(
                                     onSendInput(String(press, Charsets.ISO_8859_1) + String(rel, Charsets.ISO_8859_1))
                                 }
                             } else {
-                                // Check if tapped visible row contains a clickable URL
                                 val padY = with(density) { 4.dp.toPx() }
                                 val approxRowOffset = ((offset.y - padY) / lineHeightPx).toInt().coerceAtLeast(0)
                                 val lineIdx = listState.firstVisibleItemIndex + approxRowOffset
                                 val tappedText = allLines.getOrNull(lineIdx)?.plainText().orEmpty()
-                                val foundUrl = URL_REGEX.find(tappedText)?.value
-                                detectedUrl = foundUrl
-                                focusRequester.requestFocus()
+                                detectedUrl = URL_REGEX.find(tappedText)?.value
+                                runCatching { focusRequester.requestFocus() }
                                 onRequestSoftKeyboard()
                             }
                         },
-                        onDoubleTap = {
-                            if (!selectionMode && doubleTapTabEnabled) {
-                                onSendInput("\t")
-                            }
+                        onDoubleTap = if (!selectionMode && doubleTapTabEnabled) {
+                            { onSendInput("\t") }
+                        } else {
+                            null
                         }
                     )
                 }
@@ -318,15 +340,25 @@ fun TerminalCanvasView(
                     }
                 }
         ) {
-            val availWidthPx = with(density) { (maxWidth.toPx() - 20.dp.toPx()).coerceAtLeast(charWidthPx * 24f) }
-            val availHeightPx = with(density) { (maxHeight.toPx() - 10.dp.toPx()).coerceAtLeast(lineHeightPx * 8f) }
+            val availWidthPx = with(density) { (maxWidth.toPx() - 16.dp.toPx()).coerceAtLeast(charWidthPx * 24f) }
+            val availHeightPx = with(density) { (maxHeight.toPx() - 8.dp.toPx()).coerceAtLeast(lineHeightPx * 6f) }
             val cols = (availWidthPx / charWidthPx).toInt().coerceIn(24, 220)
-            val rows = (availHeightPx / lineHeightPx).toInt().coerceIn(8, 100)
+            val rows = (availHeightPx / lineHeightPx).toInt().coerceIn(6, 120)
 
             LaunchedEffect(cols, rows) {
+                // Immediate sizing on first mount; debounce subsequent resizes during keyboard slide animation
+                if (hasInitializedSize) {
+                    delay(120)
+                } else {
+                    hasInitializedSize = true
+                }
                 onResizePty(cols, rows)
                 if (allLines.isNotEmpty() && stickToBottom) {
-                    listState.scrollToItem((allLines.size - 1).coerceAtLeast(0))
+                    if (snapshot.isAlternateScreen) {
+                        listState.scrollToItem(0)
+                    } else {
+                        listState.scrollToItem((allLines.size - 1).coerceAtLeast(0))
+                    }
                 }
             }
 
@@ -335,28 +367,37 @@ fun TerminalCanvasView(
                 value = proxyField,
                 onValueChange = { updated ->
                     val raw = updated.text
-                    when {
-                        raw.length < sentinel.length -> onSendInput("\u007F")
-                        raw != sentinel -> {
-                            val typed = raw.replace(sentinel, "").replace("\n", "\r")
-                            if (typed.isNotEmpty()) {
-                                val transformed = applyModifiers(typed, ctrlLatched, altLatched)
-                                onSendInput(transformed)
-                                if (ctrlLatched || altLatched) onConsumeModifiers()
-                            }
+                    if (raw != IME_SENTINEL) {
+                        var common = 0
+                        val limit = minOf(IME_SENTINEL.length, raw.length)
+                        while (common < limit && raw[common] == IME_SENTINEL[common]) {
+                            common++
+                        }
+                        val deletes = IME_SENTINEL.length - common
+                        if (deletes > 0) {
+                            onSendInput("\u007F".repeat(deletes))
+                        }
+                        val inserted = raw.substring(common)
+                            .replace("\r\n", "\r")
+                            .replace("\n", "\r")
+                        if (inserted.isNotEmpty()) {
+                            val transformed = applyModifiers(inserted, ctrlActive, altActive)
+                            onSendInput(transformed)
+                            if (ctrlActive || altActive) onConsumeOneShotModifiers()
                         }
                     }
                     proxyField = TextFieldValue(
-                        text = sentinel,
-                        selection = TextRange(sentinel.length),
+                        text = IME_SENTINEL,
+                        selection = TextRange(IME_SENTINEL.length),
                         composition = null
                     )
                 },
+                singleLine = false,
                 keyboardOptions = KeyboardOptions(
                     autoCorrectEnabled = false,
                     capitalization = KeyboardCapitalization.None,
-                    keyboardType = KeyboardType.Ascii,
-                    imeAction = ImeAction.Default
+                    keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.None
                 ),
                 cursorBrush = SolidColor(Color.Transparent),
                 textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
@@ -366,9 +407,15 @@ fun TerminalCanvasView(
                     .focusRequester(focusRequester)
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown) {
-                            val seq = mapHardwareKeyEvent(event, snapshot.applicationCursorKeys)
+                            val seq = mapHardwareKeyEvent(
+                                event = event,
+                                applicationCursorKeys = snapshot.applicationCursorKeys,
+                                softCtrl = ctrlActive,
+                                softAlt = altActive
+                            )
                             if (seq != null) {
                                 onSendInput(seq)
+                                if (ctrlActive || altActive) onConsumeOneShotModifiers()
                                 return@onPreviewKeyEvent true
                             }
                         }
@@ -376,9 +423,9 @@ fun TerminalCanvasView(
                     }
             )
 
-            val scrollbackCount = snapshot.scrollback.size
             LazyColumn(
                 state = listState,
+                userScrollEnabled = !snapshot.isAlternateScreen,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -388,7 +435,7 @@ fun TerminalCanvasView(
                     key = { idx -> allLines[idx].id }
                 ) { idx ->
                     val line = allLines[idx]
-                    val screenRowIdx = idx - scrollbackCount
+                    val screenRowIdx = idx - scrollbackOffset
                     val isCursorRow = !selectionMode && snapshot.cursorVisible && screenRowIdx == snapshot.cursorRow
                     val isSelected = selectionMode && idx in selectedLineIndices
                     val isFocusedMatch = focusedMatchLine == idx
@@ -522,7 +569,7 @@ fun TerminalCanvasView(
 
             // Jump to Latest floating pill
             AnimatedVisibility(
-                visible = !isNearBottom && allLines.size > 12,
+                visible = !snapshot.isAlternateScreen && !isNearBottom && allLines.size > 12,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
@@ -677,7 +724,6 @@ private fun buildAnnotatedLine(
     }
     appendStyledRun(cells, runStart, lastNonSpace + 1, currentStyle, scheme)
 
-    // Overlay search match highlights if query is active
     if (searchQuery.isNotBlank()) {
         val rawStr = toAnnotatedString().text
         val needle = searchQuery.lowercase()
@@ -758,12 +804,28 @@ private fun applyModifiers(input: String, ctrl: Boolean, alt: Boolean): String {
 
 private fun mapHardwareKeyEvent(
     event: androidx.compose.ui.input.key.KeyEvent,
-    applicationCursorKeys: Boolean
+    applicationCursorKeys: Boolean,
+    softCtrl: Boolean = false,
+    softAlt: Boolean = false
 ): String? {
-    val ctrl = event.isCtrlPressed
-    val alt = event.isAltPressed
+    val ctrl = event.isCtrlPressed || softCtrl
+    val alt = event.isAltPressed || softAlt
 
-    // Full Ctrl+A .. Ctrl+Z control characters
+    // Ctrl / Alt modified arrows (word jump in bash/zsh/vim/tmux)
+    if (ctrl || alt) {
+        val arrowCode = when (event.key) {
+            Key.DirectionUp -> "A"
+            Key.DirectionDown -> "B"
+            Key.DirectionRight -> "C"
+            Key.DirectionLeft -> "D"
+            else -> null
+        }
+        if (arrowCode != null) {
+            val mod = 1 + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
+            return "\u001B[1;$mod$arrowCode"
+        }
+    }
+
     if (ctrl) {
         val letterCode = hardwareKeyToLetter(event.key)
         if (letterCode != null) {

@@ -696,19 +696,30 @@ class TerminalSessionManager(
         }
     }
 
-    fun sendArrowKey(tabId: String, direction: ArrowDirection) {
+    fun sendArrowKey(
+        tabId: String,
+        direction: ArrowDirection,
+        ctrl: Boolean = false,
+        alt: Boolean = false
+    ) {
         val targets = resolveTargetTabIds(tabId)
         scope.launch {
             targets.forEach { id ->
                 val rt = runtimes[id] ?: return@forEach
-                val prefix = if (rt.emulator.isApplicationCursorKeys()) "\u001BO" else "\u001B["
                 val code = when (direction) {
                     ArrowDirection.UP -> "A"
                     ArrowDirection.DOWN -> "B"
                     ArrowDirection.RIGHT -> "C"
                     ArrowDirection.LEFT -> "D"
                 }
-                rt.sendText(prefix + code)
+                val sequence = if (ctrl || alt) {
+                    val mod = 1 + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
+                    "\u001B[1;$mod$code"
+                } else {
+                    val prefix = if (rt.emulator.isApplicationCursorKeys()) "\u001BO" else "\u001B["
+                    prefix + code
+                }
+                rt.sendText(sequence)
             }
         }
     }

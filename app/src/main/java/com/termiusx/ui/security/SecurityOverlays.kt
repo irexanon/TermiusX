@@ -107,7 +107,7 @@ fun BiometricLockOverlay(
             pinError = null
             pinInput = ""
         } else {
-            pinError = "Incorrect Vault PIN. Try again."
+            pinError = "Incorrect passcode. Try again."
             pinInput = ""
         }
     }
@@ -173,9 +173,9 @@ fun BiometricLockOverlay(
             )
             Text(
                 text = if (hasPin) {
-                    "Enter your Vault PIN${if (biometricAvailable) " or use biometrics" else ""} to unlock your encrypted SSH keys and hosts."
+                    "Enter your passcode${if (biometricAvailable) " or use biometrics" else ""} to unlock $appName."
                 } else {
-                    "Authenticate with biometrics or your device PIN to unlock your encrypted SSH keys, hosts, and saved credentials."
+                    "Use biometrics or your device lock to unlock $appName."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -514,7 +514,7 @@ fun HostKeyVerificationDialog(
                     }
                 } else {
                     Text(
-                        text = "First connection to ${prompt.hostAddress}:${prompt.port}. Verify the server's ${prompt.keyType} fingerprint before saving it in Known Hosts.",
+                        text = "First connection to ${prompt.hostAddress}:${prompt.port}. Verify the server's ${prompt.keyType} fingerprint before trusting this host.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

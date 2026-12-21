@@ -1072,7 +1072,7 @@ fun QuickConnectDialog(
             ) {
                 Checkbox(checked = saveToVault, onCheckedChange = { saveToVault = it })
                 Text(
-                    "Save to Vault",
+                    "Save host",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )

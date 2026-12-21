@@ -217,7 +217,7 @@ class MainActivity : FragmentActivity() {
                     )
                     val promptInfo = BiometricPrompt.PromptInfo.Builder()
                         .setTitle("Unlock $appLabel")
-                        .setSubtitle("Access your encrypted SSH keys and hosts")
+                        .setSubtitle("Verify your identity to continue")
                         .setAllowedAuthenticators(authenticators)
                         .build()
                     prompt.authenticate(promptInfo)
@@ -584,7 +584,7 @@ private fun TermiVaultAppRoot(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Encrypted SSH Vault",
+                                    text = "SSH & SFTP Client",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -596,18 +596,76 @@ private fun TermiVaultAppRoot(
                             modifier = Modifier.padding(vertical = 6.dp)
                         )
 
-                        DrawerSectionLabel("VAULT TOOLS")
+                        DrawerSectionLabel("WORKSPACE")
 
-                        val vaultItems = listOf(
+                        val primaryItems = listOf(
                             Triple(VaultCategory.HOSTS, Icons.Filled.Dns, hosts.size),
                             Triple(VaultCategory.KEYCHAIN, Icons.Filled.VpnKey, keychain.size),
                             Triple(VaultCategory.PORT_FORWARDING, Icons.Filled.Router, portForwards.size),
-                            Triple(VaultCategory.SNIPPETS, Icons.Filled.Code, snippets.size),
-                            Triple(VaultCategory.KNOWN_HOSTS, Icons.Filled.Shield, knownHosts.size),
-                            Triple(VaultCategory.LOGS, Icons.Filled.Description, sessionLogs.size)
+                            Triple(VaultCategory.SNIPPETS, Icons.Filled.Code, snippets.size)
                         )
 
-                        vaultItems.forEach { (category, icon, count) ->
+                        primaryItems.forEach { (category, icon, count) ->
+                            val selected = currentDestination == MainDestination.VAULTS && selectedCategory == category
+                            NavigationDrawerItem(
+                                selected = selected,
+                                onClick = {
+                                    viewModel.selectCategory(category)
+                                    navigateTo(MainDestination.VAULTS)
+                                    scope.launch { drawerState.close() }
+                                },
+                                icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                label = {
+                                    Text(
+                                        text = category.label,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                },
+                                badge = {
+                                    if (count > 0) {
+                                        Surface(
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                            },
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text(
+                                                text = "$count",
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = drawerItemColors,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                                    .testTag("drawer_${category.name.lowercase()}")
+                            )
+                        }
+
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+
+                        DrawerSectionLabel("ADVANCED")
+
+                        val advancedItems = listOf(
+                            Triple(VaultCategory.LOGS, Icons.Filled.Description, sessionLogs.size),
+                            Triple(VaultCategory.KNOWN_HOSTS, Icons.Filled.Shield, knownHosts.size)
+                        )
+
+                        advancedItems.forEach { (category, icon, count) ->
                             val selected = currentDestination == MainDestination.VAULTS && selectedCategory == category
                             NavigationDrawerItem(
                                 selected = selected,

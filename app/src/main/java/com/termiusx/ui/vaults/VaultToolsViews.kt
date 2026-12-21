@@ -750,7 +750,7 @@ fun KeychainSection(
     pendingDeleteKey?.let { key ->
         ConfirmDestructiveDialog(
             title = "Delete Identity?",
-            message = "Remove '${key.label}' from your encrypted Keychain? Any host using it will need another credential.",
+            message = "Remove '${key.label}' from your Keychain? Any host using it will need another credential.",
             confirmLabel = "Delete",
             onConfirm = { viewModel.deleteKeychain(key) },
             onDismiss = { pendingDeleteKey = null }
@@ -1847,9 +1847,9 @@ fun KnownHostsSection(
         if (filtered.isEmpty()) {
             EmptyOrFilteredState(
                 icon = if (searchQuery.isNotBlank()) Icons.Filled.SearchOff else Icons.Filled.Fingerprint,
-                title = if (searchQuery.isNotBlank()) "No Matching Known Hosts" else "No Known Hosts",
-                subtitle = if (searchQuery.isNotBlank()) "Try a different host IP, key type, or clear your search filter."
-                else "Server SSH fingerprints you trust on first connection appear here for verification.",
+                title = if (searchQuery.isNotBlank()) "No Matching Trusted Hosts" else "No Trusted Hosts",
+                subtitle = if (searchQuery.isNotBlank()) "Try a different host address, key type, or clear your search."
+                else "Server fingerprints you trust when connecting are listed here.",
                 actionLabel = if (searchQuery.isNotBlank()) "Clear Search" else null,
                 onAction = if (searchQuery.isNotBlank()) ({ viewModel.updateSearchQuery("") }) else null
             )
@@ -1921,7 +1921,7 @@ fun KnownHostsSection(
 
     if (confirmClearAll) {
         ConfirmDestructiveDialog(
-            title = "Clear All Known Hosts?",
+            title = "Clear All Trusted Hosts?",
             message = "You will be prompted to verify server fingerprints again on your next SSH connection.",
             confirmLabel = "Clear All",
             onConfirm = { viewModel.clearKnownHosts() },
