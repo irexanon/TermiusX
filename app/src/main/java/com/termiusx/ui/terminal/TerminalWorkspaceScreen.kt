@@ -37,8 +37,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -55,16 +53,15 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
@@ -75,7 +72,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -98,6 +94,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -105,13 +102,12 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -121,6 +117,7 @@ import com.termiusx.data.local.HostEntity
 import com.termiusx.data.local.SnippetEntity
 import com.termiusx.ssh.SshConfigParser
 import com.termiusx.terminal.SessionStatus
+import com.termiusx.terminal.TerminalTabState
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.components.TerminalAppearanceSheet
 import com.termiusx.ui.theme.JetBrainsMonoFamily
@@ -134,8 +131,10 @@ import com.termiusx.ui.vaults.QuickConnectDialog
 @Composable
 fun TerminalWorkspaceScreen(
     viewModel: TermiVaultViewModel,
-    onOpenSftpWorkspace: () -> Unit,
-    onNavigateToVaults: () -> Unit
+    isFullscreen: Boolean,
+    onEnterFullscreen: () -> Unit,
+    onExitFullscreen: () -> Unit,
+    onOpenSftpWorkspace: () -> Unit
 ) {
     val tabs by viewModel.sessionManager.terminalTabs.collectAsStateWithLifecycle()
     val activeTabId by viewModel.sessionManager.activeTerminalTabId.collectAsStateWithLifecycle()
@@ -148,9 +147,8 @@ fun TerminalWorkspaceScreen(
 
     val extras = TermiVaultThemeExtras
     val clipboard = LocalClipboardManager.current
-    val density = LocalDensity.current
-    val terminalController = remember { TerminalViewController() }
-    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
 
     var ctrlState by remember { mutableStateOf(ModifierKeyState.OFF) }
     var altState by remember { mutableStateOf(ModifierKeyState.OFF) }
@@ -163,11 +161,10 @@ fun TerminalWorkspaceScreen(
     var broadcastSnippet by remember { mutableStateOf<SnippetEntity?>(null) }
     var pendingVarSnippet by remember { mutableStateOf<Pair<SnippetEntity, List<String>?>?>(null) }
 
-    // Search & Selection state
+    // Scrollback search state
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchCursorIdx by remember { mutableIntStateOf(0) }
-    var selectionMode by remember { mutableStateOf(false) }
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.lastOrNull()
     val activeEmulator = activeTab?.let { viewModel.sessionManager.getEmulator(it.id) }
@@ -184,19 +181,13 @@ fun TerminalWorkspaceScreen(
     }
     val focusedMatchLine = searchMatches.getOrNull(searchCursorIdx)
 
-    LaunchedEffect(activeTab?.id) {
-        selectionMode = false
-        if (activeTab != null) {
-            terminalController.focus()
-        }
-    }
-
     fun consumeOneShotModifiers() {
         if (ctrlState == ModifierKeyState.ONE_SHOT) ctrlState = ModifierKeyState.OFF
         if (altState == ModifierKeyState.ONE_SHOT) altState = ModifierKeyState.OFF
     }
 
-    if (activeTab == null || activeEmulator == null) {
+    if (!isFullscreen || activeTab == null || activeEmulator == null) {
+        // Terminal / Connections Overview — Active Session Preview Cards live here (with Bottom Nav visible)
         val quickHosts = remember(hosts) {
             hosts.sortedWith(
                 compareByDescending<HostEntity> { it.lastConnectedAt ?: 0L }
@@ -208,7 +199,6 @@ fun TerminalWorkspaceScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
-                .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
         ) {
             Row(
                 modifier = Modifier
@@ -218,26 +208,68 @@ fun TerminalWorkspaceScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Connections",
+                    text = "Terminal",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground
                 )
-                if (quickHosts.isNotEmpty()) {
-                    IconButton(
-                        onClick = { showQuickConnect = true },
-                        modifier = Modifier.testTag("term_header_new_connection")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = "New connection",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
+                IconButton(
+                    onClick = { showQuickConnect = true },
+                    modifier = Modifier.testTag("term_header_new_connection")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "New connection",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
 
-            if (quickHosts.isEmpty()) {
+            if (tabs.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(extras.statusConnected)
+                    )
+                    Text(
+                        text = "Active Sessions (${tabs.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 160.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(tabs, key = { it.id }) { tab ->
+                        ActiveSessionPreviewCard(
+                            tab = tab,
+                            isSelected = tab.id == activeTab?.id,
+                            emulator = viewModel.sessionManager.getEmulator(tab.id),
+                            onOpen = {
+                                viewModel.sessionManager.selectTerminalTab(tab.id)
+                                onEnterFullscreen()
+                            },
+                            onClose = {
+                                viewModel.sessionManager.closeTerminalTab(tab.id)
+                            }
+                        )
+                    }
+                }
+            } else if (quickHosts.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -248,8 +280,8 @@ fun TerminalWorkspaceScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(64.dp)
-                            .clip(RoundedCornerShape(20.dp))
+                            .size(68.dp)
+                            .clip(RoundedCornerShape(22.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                         contentAlignment = Alignment.Center
                     ) {
@@ -257,58 +289,61 @@ fun TerminalWorkspaceScreen(
                             imageVector = Icons.Filled.Terminal,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        text = "No active connections",
+                        text = "No Active Connections",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Select a server from Hosts or start a new session.",
+                        text = "Connect to any saved host or start a quick SSH session.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(22.dp))
                     Button(
                         onClick = { showQuickConnect = true },
                         shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-                        modifier = Modifier.testTag("term_empty_new_connection_btn")
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("term_empty_quick_connect")
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("New Connection", fontWeight = FontWeight.SemiBold)
+                        Text("Quick Connect", fontWeight = FontWeight.SemiBold)
                     }
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    item {
+                    item(key = "quick_start_hdr") {
                         Text(
-                            text = "RECENT HOSTS",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
+                            text = "Quick Connect",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            letterSpacing = 0.8.sp,
                             modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                         )
                     }
                     items(quickHosts, key = { it.id }) { host ->
                         Surface(
-                            onClick = { viewModel.connectHost(host) },
+                            onClick = {
+                                viewModel.connectHost(host, forceNewTab = false)
+                                onEnterFullscreen()
+                            },
                             color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = RoundedCornerShape(18.dp)
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("term_quick_host_${host.id}")
                         ) {
                             Row(
                                 modifier = Modifier
@@ -366,27 +401,25 @@ fun TerminalWorkspaceScreen(
             }
         }
     } else {
+        // Active Full-Screen Terminal — Restored clean full-bleed viewport + bottom session pill bar + cohesive keyboard ribbon
         val isLightScheme = activeScheme.background.luminance() > 0.5f
-        val chromeBg = lerp(
+        val controlPillBg = lerp(
             activeScheme.background,
             activeScheme.foreground,
-            if (isLightScheme) 0.06f else 0.08f
+            if (isLightScheme) 0.08f else 0.10f
         )
         val activeTabBg = lerp(
             activeScheme.background,
             activeScheme.cursor,
-            if (isLightScheme) 0.16f else 0.20f
+            if (isLightScheme) 0.16f else 0.18f
         )
         val inactiveTabBg = lerp(
             activeScheme.background,
             activeScheme.foreground,
-            if (isLightScheme) 0.09f else 0.12f
+            if (isLightScheme) 0.06f else 0.08f
         )
         val controlFg = activeScheme.foreground
-        val subtleDivider = activeScheme.foreground.copy(alpha = 0.12f)
         val isBroadcastActive = broadcastTabIds.isNotEmpty() && activeTab.id in broadcastTabIds
-        val canOpenSftp = activeTab.hostId != null &&
-            (activeTab.protocol == ConnectionProtocol.SSH || activeTab.protocol == ConnectionProtocol.RESILIENT_SSH)
 
         Column(
             modifier = Modifier
@@ -395,159 +428,6 @@ fun TerminalWorkspaceScreen(
                 .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
                 .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
         ) {
-            // Slim Top Session Tab Bar
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(chromeBg)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    TopBarIconAction(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back to Hosts",
-                        tint = controlFg,
-                        rippleColor = activeScheme.cursor,
-                        onClick = onNavigateToVaults,
-                        modifier = Modifier.testTag("btn_term_back_vaults")
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        tabs.forEach { tab ->
-                            val selected = tab.id == activeTab.id
-                            val inBroadcast = tab.id in broadcastTabIds
-                            val dotColor = when (tab.status) {
-                                SessionStatus.CONNECTED -> extras.statusConnected
-                                SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
-                                SessionStatus.ERROR -> MaterialTheme.colorScheme.error
-                                SessionStatus.DISCONNECTED -> controlFg.copy(alpha = 0.45f)
-                            }
-                            val pillBg = if (selected) activeTabBg else inactiveTabBg
-                            val pillTextColor = if (selected) activeScheme.foreground else controlFg.copy(alpha = 0.72f)
-
-                            Row(
-                                modifier = Modifier
-                                    .focusProperties { canFocus = false }
-                                    .minimumInteractiveComponentSize()
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(pillBg)
-                                    .then(
-                                        when {
-                                            inBroadcast -> Modifier.border(1.dp, activeScheme.cursor, RoundedCornerShape(10.dp))
-                                            selected -> Modifier.border(1.dp, activeScheme.cursor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                            else -> Modifier
-                                        }
-                                    )
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = ripple(color = activeScheme.cursor),
-                                        role = Role.Tab,
-                                        onClick = { viewModel.sessionManager.selectTerminalTab(tab.id) }
-                                    )
-                                    .padding(start = 10.dp, end = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(dotColor)
-                                )
-                                if (tab.isRecordingLog) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.error)
-                                    )
-                                }
-                                Text(
-                                    text = tab.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontFamily = selectedFontOption.fontFamily,
-                                    color = pillTextColor,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 150.dp)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .focusProperties { canFocus = false }
-                                        .minimumInteractiveComponentSize()
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = ripple(bounded = false, color = pillTextColor),
-                                            role = Role.Button,
-                                            onClick = { viewModel.sessionManager.closeTerminalTab(tab.id) }
-                                        )
-                                        .testTag("btn_close_tab_${tab.id}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = "Close ${tab.title}",
-                                        tint = pillTextColor.copy(alpha = 0.8f),
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    TopBarIconAction(
-                        icon = Icons.Filled.Add,
-                        contentDescription = "New session tab",
-                        tint = controlFg,
-                        rippleColor = activeScheme.cursor,
-                        onClick = { showQuickConnect = true },
-                        modifier = Modifier.testTag("btn_new_tab_quick_connect")
-                    )
-
-                    if (canOpenSftp) {
-                        TopBarIconAction(
-                            icon = Icons.Filled.FolderOpen,
-                            contentDescription = "Open SFTP",
-                            tint = extras.statusSftp,
-                            rippleColor = activeScheme.cursor,
-                            onClick = {
-                                val host = hosts.firstOrNull { it.id == activeTab.hostId }
-                                if (host != null) {
-                                    viewModel.openSftpForHost(host, activeTab.currentWorkingDir.ifBlank { null })
-                                    onOpenSftpWorkspace()
-                                }
-                            },
-                            modifier = Modifier.testTag("btn_top_bar_sftp")
-                        )
-                    }
-
-                    TopBarIconAction(
-                        icon = Icons.Filled.MoreVert,
-                        contentDescription = "Terminal tools",
-                        tint = activeScheme.cursor,
-                        rippleColor = activeScheme.cursor,
-                        onClick = { showToolsSheet = true },
-                        modifier = Modifier.testTag("btn_term_tools_grid")
-                    )
-                }
-                HorizontalDivider(color = subtleDivider, thickness = 1.dp)
-            }
-
             if (activeTab.status == SessionStatus.CONNECTING || activeTab.status == SessionStatus.RECONNECTING) {
                 LinearProgressIndicator(
                     modifier = Modifier
@@ -558,7 +438,7 @@ fun TerminalWorkspaceScreen(
                 )
             }
 
-            // Live Broadcast Input Mode Banner
+            // Live Broadcast Input Banner
             AnimatedVisibility(visible = isBroadcastActive) {
                 Surface(
                     color = activeScheme.cursor.copy(alpha = 0.22f),
@@ -593,10 +473,10 @@ fun TerminalWorkspaceScreen(
                 }
             }
 
-            // In-Terminal Search Bar
+            // In-Terminal Scrollback Search Bar
             AnimatedVisibility(visible = showSearchBar) {
                 Surface(
-                    color = chromeBg,
+                    color = controlPillBg,
                     contentColor = controlFg,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -675,7 +555,7 @@ fun TerminalWorkspaceScreen(
                 }
             }
 
-            // Inline disconnected / error banner with one-tap reconnect
+            // Inline Disconnected / Error Banner with 1-tap Reconnect
             AnimatedVisibility(
                 visible = activeTab.status == SessionStatus.ERROR || activeTab.status == SessionStatus.DISCONNECTED
             ) {
@@ -735,7 +615,7 @@ fun TerminalWorkspaceScreen(
                 }
             }
 
-            // Full-bleed Native Canvas Terminal Viewport
+            // Full-bleed Pure-Compose Terminal Viewport
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -744,11 +624,10 @@ fun TerminalWorkspaceScreen(
                 TerminalCanvasView(
                     emulator = activeEmulator,
                     colorScheme = activeScheme,
-                    fontOption = selectedFontOption,
+                    fontFamily = selectedFontOption.fontFamily,
                     fontSizeSp = activeTab.fontSizeSp ?: prefs.terminalFontSizeSp,
                     cursorStyle = prefs.cursorStyle,
                     cursorBlink = prefs.cursorBlink,
-                    hapticEnabled = prefs.hapticFeedback,
                     doubleTapTabEnabled = prefs.doubleTapTabEnabled,
                     pinchZoomEnabled = prefs.pinchZoomEnabled,
                     gestureTrackpadEnabled = prefs.gestureTrackpadEnabled,
@@ -756,9 +635,6 @@ fun TerminalWorkspaceScreen(
                     altActive = altState.isActive,
                     searchQuery = if (showSearchBar) searchQuery else "",
                     focusedMatchLine = if (showSearchBar) focusedMatchLine?.absoluteLineIndex else null,
-                    selectionMode = selectionMode,
-                    onExitSelectionMode = { selectionMode = false },
-                    onCopySelectionToast = { msg -> viewModel.postMessage(msg) },
                     onConsumeOneShotModifiers = { consumeOneShotModifiers() },
                     onSendInput = { input ->
                         viewModel.sessionManager.sendToTerminal(activeTab.id, input)
@@ -778,18 +654,165 @@ fun TerminalWorkspaceScreen(
                     onScaleFontSize = { scaled ->
                         viewModel.setFontSize(scaled)
                     },
-                    controller = terminalController
+                    focusRequester = focusRequester,
+                    onRequestSoftKeyboard = { keyboardController?.show() }
                 )
             }
 
-            // Flush Bottom Keyboard Accessory Bar
+            // Bottom Floating Session Pill Bar: [<] [active session tabs...] [+] [grid tools]
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(activeScheme.background)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SessionBarIconPill(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Active sessions",
+                    containerColor = controlPillBg,
+                    iconTint = activeScheme.cursor,
+                    onClick = {
+                        keyboardController?.hide()
+                        onExitFullscreen()
+                    },
+                    modifier = Modifier.testTag("btn_term_back_sessions")
+                )
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    tabs.forEach { tab ->
+                        val selected = tab.id == activeTab.id
+                        val inBroadcast = tab.id in broadcastTabIds
+                        val dotColor = when (tab.status) {
+                            SessionStatus.CONNECTED -> activeScheme.cursor
+                            SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
+                            SessionStatus.ERROR -> MaterialTheme.colorScheme.error
+                            SessionStatus.DISCONNECTED -> controlFg.copy(alpha = 0.45f)
+                        }
+                        val pillBg = if (selected) activeTabBg else inactiveTabBg
+                        val pillTextColor = if (selected) activeScheme.cursor else controlFg.copy(alpha = 0.78f)
+
+                        Row(
+                            modifier = Modifier
+                                .focusProperties { canFocus = false }
+                                .minimumInteractiveComponentSize()
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(pillBg)
+                                .then(
+                                    if (inBroadcast) {
+                                        Modifier.border(1.dp, activeScheme.cursor, RoundedCornerShape(13.dp))
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(color = activeScheme.cursor),
+                                    role = Role.Tab,
+                                    onClick = { viewModel.sessionManager.selectTerminalTab(tab.id) }
+                                )
+                                .padding(start = 12.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.size(14.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (tab.status == SessionStatus.CONNECTED) {
+                                    Box(
+                                        Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor.copy(alpha = 0.28f))
+                                    )
+                                }
+                                Box(
+                                    Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor)
+                                )
+                            }
+                            if (tab.isRecordingLog) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.error)
+                                )
+                            }
+                            Text(
+                                text = tab.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = selectedFontOption.fontFamily,
+                                color = pillTextColor,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 180.dp)
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .focusProperties { canFocus = false }
+                                    .minimumInteractiveComponentSize()
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = ripple(bounded = false, color = pillTextColor),
+                                        role = Role.Button,
+                                        onClick = { viewModel.sessionManager.closeTerminalTab(tab.id) }
+                                    )
+                                    .testTag("btn_close_tab_${tab.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Close ${tab.title}",
+                                    tint = pillTextColor.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SessionBarIconPill(
+                    icon = Icons.Filled.Add,
+                    contentDescription = "New session tab",
+                    containerColor = controlPillBg,
+                    iconTint = activeScheme.cursor,
+                    onClick = { showQuickConnect = true },
+                    modifier = Modifier.testTag("btn_new_tab_quick_connect")
+                )
+
+                SessionBarIconPill(
+                    icon = Icons.Filled.GridView,
+                    contentDescription = "Terminal tools",
+                    containerColor = controlPillBg,
+                    iconTint = activeScheme.cursor,
+                    onClick = { showToolsSheet = true },
+                    modifier = Modifier.testTag("btn_term_tools_grid")
+                )
+            }
+
+            // Cohesive Rounded Extra Keyboard Ribbon (pure terminal keys)
             ExtraKeyboardBar(
                 colorScheme = activeScheme,
                 fontFamily = selectedFontOption.fontFamily,
                 ctrlState = ctrlState,
                 altState = altState,
                 hapticEnabled = prefs.hapticFeedback,
-                isImeVisible = isImeVisible,
                 customExtraKeys = prefs.customExtraKeys,
                 onToggleCtrl = {
                     ctrlState = if (ctrlState == ModifierKeyState.OFF) ModifierKeyState.ONE_SHOT else ModifierKeyState.OFF
@@ -814,21 +837,6 @@ fun TerminalWorkspaceScreen(
                         alt = altState.isActive
                     )
                     if (ctrlState.isActive || altState.isActive) consumeOneShotModifiers()
-                },
-                onPaste = {
-                    val clip = clipboard.getText()?.text
-                    if (!clip.isNullOrEmpty()) {
-                        viewModel.sessionManager.pasteToTerminal(activeTab.id, clip)
-                    } else {
-                        viewModel.postMessage("Clipboard is empty")
-                    }
-                },
-                onToggleKeyboard = {
-                    if (isImeVisible) {
-                        terminalController.hideKeyboard()
-                    } else {
-                        terminalController.showKeyboard()
-                    }
                 }
             )
         }
@@ -913,17 +921,6 @@ fun TerminalWorkspaceScreen(
                         ) {
                             showToolsSheet = false
                             showSearchBar = true
-                        }
-                    )
-                    add(
-                        TerminalToolAction(
-                            icon = Icons.Filled.SelectAll,
-                            label = "Select Text",
-                            tint = MaterialTheme.colorScheme.secondary,
-                            testTag = "btn_term_select"
-                        ) {
-                            showToolsSheet = false
-                            selectionMode = true
                         }
                     )
                     add(
@@ -1037,7 +1034,8 @@ fun TerminalWorkspaceScreen(
                             testTag = "btn_tools_keyboard"
                         ) {
                             showToolsSheet = false
-                            terminalController.showKeyboard()
+                            focusRequester.requestFocus()
+                            keyboardController?.show()
                         }
                     )
                 }
@@ -1407,7 +1405,9 @@ fun TerminalWorkspaceScreen(
             keychain = keychain,
             onDismiss = { showQuickConnect = false },
             onConnect = { target, protocol, pass, keyId, save, lbl ->
+                showQuickConnect = false
                 viewModel.quickConnect(target, protocol, pass, keyId, save, lbl)
+                onEnterFullscreen()
             }
         )
     }
@@ -1426,6 +1426,127 @@ fun TerminalWorkspaceScreen(
     }
 }
 
+@Composable
+private fun ActiveSessionPreviewCard(
+    tab: TerminalTabState,
+    isSelected: Boolean,
+    emulator: com.termiusx.terminal.TerminalEmulator?,
+    onOpen: () -> Unit,
+    onClose: () -> Unit
+) {
+    val extras = TermiVaultThemeExtras
+    val dotColor = when (tab.status) {
+        SessionStatus.CONNECTED -> extras.statusConnected
+        SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
+        SessionStatus.ERROR -> MaterialTheme.colorScheme.error
+        SessionStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+    }
+    val snap = emulator?.snapshot?.collectAsStateWithLifecycle()?.value
+    val previewScheme = TerminalThemes.byId(tab.themeId)
+    val previewLines = remember(snap?.revision) {
+        if (snap == null) emptyList()
+        else {
+            val src = if (snap.isAlternateScreen) snap.screen else (snap.scrollback + snap.screen)
+            src.map { it.plainText().trimEnd() }
+                .filter { it.isNotBlank() }
+                .takeLast(6)
+        }
+    }
+
+    Surface(
+        onClick = onOpen,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) dotColor.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        ),
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("active_session_card_${tab.id}")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(108.dp)
+                    .background(previewScheme.background)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                if (previewLines.isEmpty()) {
+                    Text(
+                        text = if (tab.status == SessionStatus.CONNECTING) "Connecting…" else "$ _",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        color = previewScheme.cursor.copy(alpha = 0.85f),
+                        maxLines = 1
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        previewLines.forEach { line ->
+                            Text(
+                                text = line,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 9.5.sp,
+                                lineHeight = 13.sp,
+                                color = previewScheme.foreground.copy(alpha = 0.92f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = tab.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = tab.subtitle.ifBlank { tab.status.label },
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("btn_close_session_card_${tab.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Close ${tab.title}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 private data class TerminalToolAction(
     val icon: ImageVector,
     val label: String,
@@ -1435,11 +1556,11 @@ private data class TerminalToolAction(
 )
 
 @Composable
-private fun TopBarIconAction(
+private fun SessionBarIconPill(
     icon: ImageVector,
     contentDescription: String,
-    tint: Color,
-    rippleColor: Color,
+    containerColor: Color,
+    iconTint: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1447,11 +1568,12 @@ private fun TopBarIconAction(
         modifier = modifier
             .focusProperties { canFocus = false }
             .minimumInteractiveComponentSize()
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(40.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(containerColor)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(color = rippleColor),
+                indication = ripple(color = iconTint),
                 role = Role.Button,
                 onClick = onClick
             ),
@@ -1460,7 +1582,7 @@ private fun TopBarIconAction(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = tint,
+            tint = iconTint,
             modifier = Modifier.size(20.dp)
         )
     }

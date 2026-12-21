@@ -168,7 +168,6 @@ fun VaultsScreen(
     val portForwards by viewModel.portForwards.collectAsStateWithLifecycle()
     val knownHosts by viewModel.knownHosts.collectAsStateWithLifecycle()
     val sessionLogs by viewModel.sessionLogs.collectAsStateWithLifecycle()
-    val recentConnections by viewModel.recentConnections.collectAsStateWithLifecycle()
     val pendingQuickConnectSpec by viewModel.pendingQuickConnectSpec.collectAsStateWithLifecycle()
     val activeTerminalTabs by viewModel.sessionManager.terminalTabs.collectAsStateWithLifecycle()
     val activeTunnels by viewModel.sessionManager.activeTunnels.collectAsStateWithLifecycle()
@@ -597,8 +596,6 @@ fun VaultsScreen(
                         hosts = hosts,
                         groups = groups,
                         activeTerminalTabs = activeTerminalTabs,
-                        getEmulator = { tabId -> viewModel.sessionManager.getEmulator(tabId) },
-                        recentConnections = recentConnections,
                         searchQuery = searchQuery,
                         selectedTag = selectedTag,
                         sortMode = prefs.hostSortMode,
@@ -620,13 +617,6 @@ fun VaultsScreen(
                         },
                         onToggleGroup = { viewModel.toggleGroupExpanded(it) },
                         onEditGroup = { editingGroup = it },
-                        onResumeActiveTab = { tabId ->
-                            viewModel.sessionManager.selectTerminalTab(tabId)
-                            onOpenTerminalWorkspace()
-                        },
-                        onCloseActiveTab = { tabId ->
-                            viewModel.sessionManager.closeTerminalTab(tabId)
-                        },
                         onConnectHost = { host ->
                             viewModel.connectHost(host, forceNewTab = false)
                             onOpenTerminalWorkspace()
@@ -635,10 +625,6 @@ fun VaultsScreen(
                             viewModel.connectHost(host, forceNewTab = true)
                             onOpenTerminalWorkspace()
                         },
-                        onReconnectRecent = { recent ->
-                            viewModel.reconnectFromRecent(recent, onOpenTerminalWorkspace)
-                        },
-                        onClearRecents = { viewModel.clearRecentConnections() },
                         onOpenSftp = { host ->
                             viewModel.openSftpForHost(host)
                             onOpenSftpWorkspace()
@@ -924,8 +910,6 @@ private fun HostsSection(
     hosts: List<HostEntity>,
     groups: List<HostGroupEntity>,
     activeTerminalTabs: List<TerminalTabState>,
-    getEmulator: (String) -> com.termiusx.terminal.TerminalEmulator?,
-    recentConnections: List<RecentConnectionEntity>,
     searchQuery: String,
     selectedTag: String?,
     sortMode: HostSortMode,
@@ -938,12 +922,8 @@ private fun HostsSection(
     onClearFilters: () -> Unit,
     onToggleGroup: (HostGroupEntity) -> Unit,
     onEditGroup: (HostGroupEntity) -> Unit,
-    onResumeActiveTab: (String) -> Unit,
-    onCloseActiveTab: (String) -> Unit,
     onConnectHost: (HostEntity) -> Unit,
     onConnectNewTab: (HostEntity) -> Unit,
-    onReconnectRecent: (RecentConnectionEntity) -> Unit,
-    onClearRecents: () -> Unit,
     onOpenSftp: (HostEntity) -> Unit,
     onEditHost: (HostEntity) -> Unit,
     onDuplicateHost: (HostEntity) -> Unit,
@@ -1007,229 +987,6 @@ private fun HostsSection(
             ),
             verticalArrangement = Arrangement.Top
         ) {
-            // Live Active Sessions strip — always shows running connections with 1-tap resume & close
-            if (!bulkSelectMode && activeTerminalTabs.isNotEmpty()) {
-                item(key = "active_connections_strip") {
-                    Column(modifier = Modifier.padding(bottom = 14.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(extras.statusConnected)
-                            )
-                            Text(
-                                text = "Active Sessions (${activeTerminalTabs.size})",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            activeTerminalTabs.forEach { tab ->
-                                val dotColor = when (tab.status) {
-                                    SessionStatus.CONNECTED -> extras.statusConnected
-                                    SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
-                                    SessionStatus.ERROR -> MaterialTheme.colorScheme.error
-                                    SessionStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                                }
-                                val emulator = getEmulator(tab.id)
-                                val snap = emulator?.snapshot?.collectAsStateWithLifecycle()?.value
-                                val previewScheme = com.termiusx.ui.theme.TerminalThemes.byId(tab.themeId)
-                                val previewLines = remember(snap?.revision) {
-                                    if (snap == null) emptyList()
-                                    else {
-                                        val src = if (snap.isAlternateScreen) snap.screen else (snap.scrollback + snap.screen)
-                                        src.map { it.plainText().trimEnd() }
-                                            .filter { it.isNotBlank() }
-                                            .takeLast(4)
-                                    }
-                                }
-                                Surface(
-                                    onClick = { onResumeActiveTab(tab.id) },
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(1.dp, dotColor.copy(alpha = 0.5f)),
-                                    shape = RoundedCornerShape(18.dp),
-                                    modifier = Modifier
-                                        .width(210.dp)
-                                        .testTag("active_session_chip_${tab.id}")
-                                ) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        // Live mini terminal screen preview
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(64.dp)
-                                                .background(previewScheme.background)
-                                                .padding(horizontal = 9.dp, vertical = 6.dp)
-                                        ) {
-                                            if (previewLines.isEmpty()) {
-                                                Text(
-                                                    text = if (tab.status == SessionStatus.CONNECTING) "Connecting…" else "$ _",
-                                                    fontFamily = JetBrainsMonoFamily,
-                                                    fontSize = 9.5.sp,
-                                                    lineHeight = 12.sp,
-                                                    color = previewScheme.cursor.copy(alpha = 0.85f),
-                                                    maxLines = 1
-                                                )
-                                            } else {
-                                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                    previewLines.forEach { line ->
-                                                        Text(
-                                                            text = line,
-                                                            fontFamily = JetBrainsMonoFamily,
-                                                            fontSize = 9.sp,
-                                                            lineHeight = 12.sp,
-                                                            color = previewScheme.foreground.copy(alpha = 0.9f),
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(dotColor)
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = tab.title,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = tab.subtitle.ifBlank { tab.status.label },
-                                                    fontFamily = JetBrainsMonoFamily,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontSize = 10.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            IconButton(onClick = { onCloseActiveTab(tab.id) }) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Close,
-                                                    contentDescription = "Disconnect ${tab.title}",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            // Recent Connections Quick Reconnect Strip
-            if (!hasActiveFilter && !bulkSelectMode && recentConnections.isNotEmpty()) {
-                item(key = "recent_connections_strip") {
-                    Column(modifier = Modifier.padding(bottom = 12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.History,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Recent",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            TextButton(
-                                onClick = onClearRecents,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                            ) {
-                                Text("Clear", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            recentConnections.take(8).forEach { recent ->
-                                Surface(
-                                    onClick = { onReconnectRecent(recent) },
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    shape = RoundedCornerShape(16.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Terminal,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Column {
-                                            Text(
-                                                text = recent.label,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = recent.targetSpec,
-                                                fontFamily = JetBrainsMonoFamily,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // Filter no-results state
             if (hasActiveFilter && filteredHosts.isEmpty()) {
                 item(key = "hosts_no_matches") {

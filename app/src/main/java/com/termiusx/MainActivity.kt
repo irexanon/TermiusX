@@ -302,15 +302,25 @@ private fun TermiVaultAppRoot(
 
     val appName = stringResource(R.string.app_name)
     var currentDestinationName by rememberSaveable { mutableStateOf(MainDestination.VAULTS.name) }
+    var isTerminalFullscreen by rememberSaveable { mutableStateOf(false) }
     val currentDestination = remember(currentDestinationName) {
         runCatching { MainDestination.valueOf(currentDestinationName) }.getOrDefault(MainDestination.VAULTS)
     }
     fun navigateTo(dest: MainDestination) { currentDestinationName = dest.name }
+    fun openTerminalFullscreen() {
+        isTerminalFullscreen = true
+        navigateTo(MainDestination.TERMINAL)
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
-    val isActiveTerminalScreen = currentDestination == MainDestination.TERMINAL && terminalTabs.isNotEmpty()
+    LaunchedEffect(terminalTabs.isEmpty()) {
+        if (terminalTabs.isEmpty()) {
+            isTerminalFullscreen = false
+        }
+    }
+    val isActiveTerminalScreen = currentDestination == MainDestination.TERMINAL && isTerminalFullscreen && terminalTabs.isNotEmpty()
     val activeTermTab = terminalTabs.firstOrNull { it.id == activeTerminalTabId } ?: terminalTabs.lastOrNull()
     val activeTermScheme = com.termiusx.ui.theme.TerminalThemes.byId(activeTermTab?.themeId ?: prefs.defaultThemeId)
 
@@ -346,7 +356,7 @@ private fun TermiVaultAppRoot(
             }
             "com.termiusx.ACTION_LOCAL_SHELL" -> {
                 viewModel.sessionManager.openLocalShell(prefs.defaultThemeId, prefs.autoRecordLogs)
-                navigateTo(MainDestination.TERMINAL)
+                openTerminalFullscreen()
             }
         }
         onConsumeIntent()
@@ -520,6 +530,8 @@ private fun TermiVaultAppRoot(
 
     if (drawerState.isOpen) {
         BackHandler { scope.launch { drawerState.close() } }
+    } else if (isActiveTerminalScreen) {
+        BackHandler { isTerminalFullscreen = false }
     } else if (currentDestination != MainDestination.VAULTS) {
         BackHandler { navigateTo(MainDestination.VAULTS) }
     }
@@ -785,7 +797,12 @@ private fun TermiVaultAppRoot(
                                 val selected = currentDestination == dest
                                 NavigationRailItem(
                                     selected = selected,
-                                    onClick = { navigateTo(dest) },
+                                    onClick = {
+                                        if (dest == MainDestination.TERMINAL) {
+                                            isTerminalFullscreen = false
+                                        }
+                                        navigateTo(dest)
+                                    },
                                     icon = { DestinationIcon(dest, selected, terminalTabs.size, sftpTabs.size) },
                                     label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
                                     colors = NavigationRailItemDefaults.colors(
@@ -809,8 +826,11 @@ private fun TermiVaultAppRoot(
                                 viewModel = viewModel,
                                 isExpandedScreen = true,
                                 deviceSupportsAuth = deviceSupportsAuth,
+                                isTerminalFullscreen = isTerminalFullscreen,
                                 onOpenDrawer = { scope.launch { drawerState.open() } },
-                                onNavigate = { navigateTo(it) }
+                                onNavigate = { navigateTo(it) },
+                                onOpenTerminalFullscreen = { openTerminalFullscreen() },
+                                onExitTerminalFullscreen = { isTerminalFullscreen = false }
                             )
                         }
                     }
@@ -841,7 +861,12 @@ private fun TermiVaultAppRoot(
                                         val selected = currentDestination == dest
                                         NavigationBarItem(
                                             selected = selected,
-                                            onClick = { navigateTo(dest) },
+                                            onClick = {
+                                                if (dest == MainDestination.TERMINAL) {
+                                                    isTerminalFullscreen = false
+                                                }
+                                                navigateTo(dest)
+                                            },
                                             icon = { DestinationIcon(dest, selected, terminalTabs.size, sftpTabs.size) },
                                             label = {
                                                 Text(
@@ -877,8 +902,11 @@ private fun TermiVaultAppRoot(
                             viewModel = viewModel,
                             isExpandedScreen = false,
                             deviceSupportsAuth = deviceSupportsAuth,
+                            isTerminalFullscreen = isTerminalFullscreen,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onNavigate = { navigateTo(it) }
+                            onNavigate = { navigateTo(it) },
+                            onOpenTerminalFullscreen = { openTerminalFullscreen() },
+                            onExitTerminalFullscreen = { isTerminalFullscreen = false }
                         )
                     }
                 }
@@ -1001,25 +1029,30 @@ private fun DestinationContent(
     viewModel: TermiVaultViewModel,
     isExpandedScreen: Boolean,
     deviceSupportsAuth: Boolean,
+    isTerminalFullscreen: Boolean,
     onOpenDrawer: () -> Unit,
-    onNavigate: (MainDestination) -> Unit
+    onNavigate: (MainDestination) -> Unit,
+    onOpenTerminalFullscreen: () -> Unit,
+    onExitTerminalFullscreen: () -> Unit
 ) {
     when (destination) {
         MainDestination.VAULTS -> VaultsScreen(
             viewModel = viewModel,
             isExpandedScreen = isExpandedScreen,
             onOpenDrawer = onOpenDrawer,
-            onOpenTerminalWorkspace = { onNavigate(MainDestination.TERMINAL) },
+            onOpenTerminalWorkspace = onOpenTerminalFullscreen,
             onOpenSftpWorkspace = { onNavigate(MainDestination.SFTP) }
         )
         MainDestination.TERMINAL -> TerminalWorkspaceScreen(
             viewModel = viewModel,
-            onOpenSftpWorkspace = { onNavigate(MainDestination.SFTP) },
-            onNavigateToVaults = { onNavigate(MainDestination.VAULTS) }
+            isFullscreen = isTerminalFullscreen,
+            onEnterFullscreen = onOpenTerminalFullscreen,
+            onExitFullscreen = onExitTerminalFullscreen,
+            onOpenSftpWorkspace = { onNavigate(MainDestination.SFTP) }
         )
         MainDestination.SFTP -> SftpScreen(
             viewModel = viewModel,
-            onOpenTerminalWorkspace = { onNavigate(MainDestination.TERMINAL) }
+            onOpenTerminalWorkspace = onOpenTerminalFullscreen
         )
         MainDestination.SETTINGS -> SettingsScreen(
             viewModel = viewModel,
