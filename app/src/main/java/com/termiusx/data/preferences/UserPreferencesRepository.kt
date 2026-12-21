@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.termiusx.ui.theme.TerminalFontOption
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -30,6 +31,7 @@ data class UserPreferences(
     val appThemeMode: AppThemeMode = AppThemeMode.DARK,
     val dynamicColorEnabled: Boolean = false,
     val defaultThemeId: String = "termius_dark",
+    val terminalFontId: String = TerminalFontOption.JETBRAINS_MONO.id,
     val terminalFontSizeSp: Float = 12f,
     val cursorStyle: CursorStyle = CursorStyle.BLOCK,
     val cursorBlink: Boolean = true,
@@ -50,6 +52,7 @@ class UserPreferencesRepository(private val context: Context) {
         val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color_enabled")
         val DEFAULT_THEME = stringPreferencesKey("default_theme_id")
+        val TERMINAL_FONT_ID = stringPreferencesKey("terminal_font_id")
         val FONT_SIZE = floatPreferencesKey("terminal_font_size_sp")
         val CURSOR_STYLE = stringPreferencesKey("cursor_style")
         val CURSOR_BLINK = booleanPreferencesKey("cursor_blink")
@@ -72,6 +75,7 @@ class UserPreferencesRepository(private val context: Context) {
             } ?: AppThemeMode.DARK,
             dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
             defaultThemeId = prefs[Keys.DEFAULT_THEME] ?: "termius_dark",
+            terminalFontId = prefs[Keys.TERMINAL_FONT_ID] ?: TerminalFontOption.JETBRAINS_MONO.id,
             terminalFontSizeSp = prefs[Keys.FONT_SIZE] ?: 12f,
             cursorStyle = prefs[Keys.CURSOR_STYLE]?.let {
                 runCatching { CursorStyle.valueOf(it) }.getOrNull()
@@ -93,6 +97,7 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun updateAppThemeMode(mode: AppThemeMode) = context.dataStore.edit { it[Keys.APP_THEME_MODE] = mode.name }
     suspend fun updateDynamicColor(enabled: Boolean) = context.dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
     suspend fun updateTheme(themeId: String) = context.dataStore.edit { it[Keys.DEFAULT_THEME] = themeId }
+    suspend fun updateTerminalFont(fontId: String) = context.dataStore.edit { it[Keys.TERMINAL_FONT_ID] = fontId }
     suspend fun updateFontSize(sizeSp: Float) = context.dataStore.edit {
         it[Keys.FONT_SIZE] = sizeSp.coerceIn(8f, 28f)
     }
