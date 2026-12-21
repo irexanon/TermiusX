@@ -8,15 +8,16 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -27,15 +28,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -59,6 +55,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,15 +72,13 @@ import kotlin.math.abs
 @Composable
 fun ExtraKeyboardBar(
     colorScheme: TerminalColorScheme,
+    fontFamily: FontFamily = JetBrainsMonoFamily,
     ctrlLatched: Boolean,
     altLatched: Boolean,
     hapticEnabled: Boolean,
     onToggleCtrl: () -> Unit,
     onToggleAlt: () -> Unit,
     onSendSequence: (String) -> Unit,
-    onOpenSnippets: () -> Unit,
-    onPasteClipboard: () -> Unit,
-    onToggleKeyboard: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
@@ -91,7 +89,7 @@ fun ExtraKeyboardBar(
     val ribbonBg = lerp(
         colorScheme.background,
         colorScheme.foreground,
-        if (isLightScheme) 0.08f else 0.11f
+        if (isLightScheme) 0.07f else 0.10f
     )
     val keyTint = colorScheme.foreground
     val latchedBg = colorScheme.cursor.copy(alpha = 0.22f)
@@ -116,7 +114,7 @@ fun ExtraKeyboardBar(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Optional expandable F1-F12 & signal ribbon
+                // Expandable function keys & common UNIX signals (F1..F12, ^C, ^D, ^Z, ^L, navigation)
                 AnimatedVisibility(
                     visible = showFunctionRow,
                     enter = if (reducedMotion) fadeIn() else expandVertically() + fadeIn(),
@@ -153,13 +151,13 @@ fun ExtraKeyboardBar(
                                 "F11" to "\u001B[23~",
                                 "F12" to "\u001B[24~",
                                 "&&" to "&&",
-                                "|" to "|",
                                 ">" to ">",
                                 "{}" to "{}"
                             )
                             extraKeys.forEach { (label, seq) ->
                                 RibbonKeyItem(
                                     label = label,
+                                    fontFamily = fontFamily,
                                     isLatched = false,
                                     keyFg = keyTint,
                                     latchedBg = latchedBg,
@@ -175,11 +173,11 @@ fun ExtraKeyboardBar(
                     }
                 }
 
-                // Cohesive Termius-style borderless keycap ribbon
+                // Ergonomic keycap ribbon with pinned trailing `fn` toggle
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
+                        .padding(start = 4.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
@@ -190,25 +188,8 @@ fun ExtraKeyboardBar(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         RibbonKeyItem(
-                            label = "shift+tab",
-                            isLatched = false,
-                            keyFg = keyTint,
-                            latchedBg = latchedBg,
-                            latchedFg = latchedFg,
-                            modifier = Modifier.testTag("key_shift_tab"),
-                            onClick = { fireHaptic(); onSendSequence("\u001B[Z") }
-                        )
-                        RibbonKeyItem(
-                            label = "ctrl",
-                            isLatched = ctrlLatched,
-                            keyFg = keyTint,
-                            latchedBg = latchedBg,
-                            latchedFg = latchedFg,
-                            modifier = Modifier.testTag("key_ctrl"),
-                            onClick = { fireHaptic(); onToggleCtrl() }
-                        )
-                        RibbonKeyItem(
                             label = "esc",
+                            fontFamily = fontFamily,
                             isLatched = false,
                             keyFg = keyTint,
                             latchedBg = latchedBg,
@@ -218,6 +199,7 @@ fun ExtraKeyboardBar(
                         )
                         RibbonKeyItem(
                             label = "tab",
+                            fontFamily = fontFamily,
                             isLatched = false,
                             keyFg = keyTint,
                             latchedBg = latchedBg,
@@ -226,7 +208,18 @@ fun ExtraKeyboardBar(
                             onClick = { fireHaptic(); onSendSequence("\t") }
                         )
                         RibbonKeyItem(
+                            label = "ctrl",
+                            fontFamily = fontFamily,
+                            isLatched = ctrlLatched,
+                            keyFg = keyTint,
+                            latchedBg = latchedBg,
+                            latchedFg = latchedFg,
+                            modifier = Modifier.testTag("key_ctrl"),
+                            onClick = { fireHaptic(); onToggleCtrl() }
+                        )
+                        RibbonKeyItem(
                             label = "alt",
+                            fontFamily = fontFamily,
                             isLatched = altLatched,
                             keyFg = keyTint,
                             latchedBg = latchedBg,
@@ -239,28 +232,19 @@ fun ExtraKeyboardBar(
                             icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                             contentDescription = "Left arrow",
                             tint = keyTint,
+                            rippleColor = latchedFg,
                             onClick = { fireHaptic(); onSendSequence("\u001B[D") }
                         )
                         RibbonRepeatIconKey(
                             icon = Icons.Filled.KeyboardArrowUp,
                             contentDescription = "Up arrow",
                             tint = keyTint,
+                            rippleColor = latchedFg,
                             onClick = { fireHaptic(); onSendSequence("\u001B[A") }
-                        )
-                        RibbonRepeatIconKey(
-                            icon = Icons.Filled.KeyboardArrowDown,
-                            contentDescription = "Down arrow",
-                            tint = keyTint,
-                            onClick = { fireHaptic(); onSendSequence("\u001B[B") }
-                        )
-                        RibbonRepeatIconKey(
-                            icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Right arrow",
-                            tint = keyTint,
-                            onClick = { fireHaptic(); onSendSequence("\u001B[C") }
                         )
 
                         SpaceTrackpadRibbonKey(
+                            fontFamily = fontFamily,
                             keyFg = keyTint,
                             onArrow = { seq ->
                                 fireHaptic()
@@ -272,9 +256,25 @@ fun ExtraKeyboardBar(
                             }
                         )
 
+                        RibbonRepeatIconKey(
+                            icon = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Down arrow",
+                            tint = keyTint,
+                            rippleColor = latchedFg,
+                            onClick = { fireHaptic(); onSendSequence("\u001B[B") }
+                        )
+                        RibbonRepeatIconKey(
+                            icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Right arrow",
+                            tint = keyTint,
+                            rippleColor = latchedFg,
+                            onClick = { fireHaptic(); onSendSequence("\u001B[C") }
+                        )
+
                         listOf("|", "~", "/", "-", "_", ":").forEach { sym ->
                             RibbonKeyItem(
                                 label = sym,
+                                fontFamily = fontFamily,
                                 isLatched = false,
                                 keyFg = keyTint,
                                 latchedBg = latchedBg,
@@ -282,71 +282,38 @@ fun ExtraKeyboardBar(
                                 onClick = { fireHaptic(); onSendSequence(sym) }
                             )
                         }
+
+                        RibbonKeyItem(
+                            label = "shift+tab",
+                            fontFamily = fontFamily,
+                            isLatched = false,
+                            keyFg = keyTint,
+                            latchedBg = latchedBg,
+                            latchedFg = latchedFg,
+                            modifier = Modifier.testTag("key_shift_tab"),
+                            onClick = { fireHaptic(); onSendSequence("\u001B[Z") }
+                        )
                     }
 
+                    // Subtle vertical divider separating pinned `fn` toggle from scrolling keys
                     Box(
                         modifier = Modifier
-                            .padding(horizontal = 2.dp)
+                            .padding(horizontal = 3.dp)
                             .width(1.dp)
                             .height(22.dp)
                             .background(subtleDivider)
                     )
 
-                    IconButton(
-                        onClick = { fireHaptic(); onOpenSnippets() },
-                        modifier = Modifier
-                            .focusProperties { canFocus = false }
-                            .testTag("btn_term_snippets")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Code,
-                            contentDescription = "Snippets",
-                            tint = colorScheme.cursor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { fireHaptic(); onPasteClipboard() },
-                        modifier = Modifier
-                            .focusProperties { canFocus = false }
-                            .testTag("btn_term_paste")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.ContentPaste,
-                            contentDescription = "Paste",
-                            tint = keyTint.copy(alpha = 0.85f),
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { fireHaptic(); showFunctionRow = !showFunctionRow },
-                        modifier = Modifier
-                            .focusProperties { canFocus = false }
-                            .testTag("btn_term_fn_row")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.MoreHoriz,
-                            contentDescription = "Toggle function keys",
-                            tint = if (showFunctionRow) colorScheme.cursor else keyTint.copy(alpha = 0.85f),
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { fireHaptic(); onToggleKeyboard() },
-                        modifier = Modifier
-                            .focusProperties { canFocus = false }
-                            .testTag("btn_term_keyboard")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Keyboard,
-                            contentDescription = "Toggle keyboard",
-                            tint = keyTint.copy(alpha = 0.85f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    RibbonKeyItem(
+                        label = "fn",
+                        fontFamily = fontFamily,
+                        isLatched = showFunctionRow,
+                        keyFg = if (showFunctionRow) latchedFg else keyTint.copy(alpha = 0.9f),
+                        latchedBg = latchedBg,
+                        latchedFg = latchedFg,
+                        modifier = Modifier.testTag("btn_term_fn_row"),
+                        onClick = { fireHaptic(); showFunctionRow = !showFunctionRow }
+                    )
                 }
             }
         }
@@ -356,6 +323,7 @@ fun ExtraKeyboardBar(
 @Composable
 private fun RibbonKeyItem(
     label: String,
+    fontFamily: FontFamily,
     isLatched: Boolean,
     keyFg: Color,
     latchedBg: Color,
@@ -381,7 +349,7 @@ private fun RibbonKeyItem(
     ) {
         Text(
             text = label,
-            fontFamily = JetBrainsMonoFamily,
+            fontFamily = fontFamily,
             fontSize = 13.sp,
             fontWeight = if (isLatched) FontWeight.Bold else FontWeight.Medium,
             color = if (isLatched) latchedFg else keyFg,
@@ -395,18 +363,27 @@ private fun RibbonRepeatIconKey(
     icon: ImageVector,
     contentDescription: String,
     tint: Color,
+    rippleColor: Color,
     onClick: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val interactionSource = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = Modifier
             .focusProperties { canFocus = false }
             .minimumInteractiveComponentSize()
             .clip(shape)
+            .semantics {
+                role = Role.Button
+                this.contentDescription = contentDescription
+            }
+            .indication(interactionSource, ripple(color = rippleColor))
             .pointerInput(onClick) {
                 detectTapGestures(
-                    onPress = {
+                    onPress = { offset ->
+                        val press = PressInteraction.Press(offset)
+                        interactionSource.tryEmit(press)
                         onClick()
                         val repeatJob = scope.launch {
                             delay(320)
@@ -415,17 +392,20 @@ private fun RibbonRepeatIconKey(
                                 delay(65)
                             }
                         }
-                        tryAwaitRelease()
+                        val released = tryAwaitRelease()
                         repeatJob.cancel()
+                        interactionSource.tryEmit(
+                            if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press)
+                        )
                     }
                 )
             }
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 7.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = contentDescription,
+            contentDescription = null,
             tint = tint,
             modifier = Modifier.size(19.dp)
         )
@@ -434,13 +414,14 @@ private fun RibbonRepeatIconKey(
 
 @Composable
 private fun SpaceTrackpadRibbonKey(
+    fontFamily: FontFamily,
     keyFg: Color,
     onArrow: (String) -> Unit,
     onTapSpace: () -> Unit
 ) {
     var accX by remember { mutableFloatStateOf(0f) }
     var accY by remember { mutableFloatStateOf(0f) }
-    val stepThreshold = 26f
+    val stepThreshold = 24f
     val shape = RoundedCornerShape(10.dp)
 
     Box(
@@ -456,7 +437,8 @@ private fun SpaceTrackpadRibbonKey(
                 onClick = onTapSpace
             )
             .pointerInput(Unit) {
-                detectDragGestures(
+                // Long-press drag activates precision cursor trackpad without stalling horizontal ribbon scroll
+                detectDragGesturesAfterLongPress(
                     onDragStart = {
                         accX = 0f
                         accY = 0f
@@ -486,15 +468,15 @@ private fun SpaceTrackpadRibbonKey(
                     }
                 )
             }
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = "space",
-            fontFamily = JetBrainsMonoFamily,
+            fontFamily = fontFamily,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
-            color = keyFg.copy(alpha = 0.8f)
+            color = keyFg.copy(alpha = 0.85f)
         )
     }
 }

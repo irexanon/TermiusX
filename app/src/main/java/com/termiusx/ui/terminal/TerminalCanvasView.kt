@@ -72,6 +72,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -96,6 +97,7 @@ import kotlin.math.roundToInt
 fun TerminalCanvasView(
     emulator: TerminalEmulator,
     colorScheme: TerminalColorScheme,
+    fontFamily: FontFamily = JetBrainsMonoFamily,
     fontSizeSp: Float,
     cursorStyle: CursorStyle,
     cursorBlink: Boolean,
@@ -116,20 +118,21 @@ fun TerminalCanvasView(
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
 
-    val charStyle = remember(fontSizeSp) {
+    val charStyle = remember(fontSizeSp, fontFamily) {
         TextStyle(
-            fontFamily = JetBrainsMonoFamily,
+            fontFamily = fontFamily,
             fontSize = fontSizeSp.sp,
             lineHeight = (fontSizeSp * 1.32f).sp
         )
     }
 
-    val glyphSize = remember(fontSizeSp, density) {
+    val glyphSize = remember(fontSizeSp, fontFamily, density) {
+        val sample = "MMMMMMMMMM"
         val measured = textMeasurer.measure(
-            text = AnnotatedString("W"),
+            text = AnnotatedString(sample),
             style = charStyle
         )
-        measured.size.width.toFloat().coerceAtLeast(8f) to
+        (measured.size.width.toFloat() / sample.length.toFloat()).coerceAtLeast(8f) to
             measured.size.height.toFloat().coerceAtLeast(16f)
     }
 
@@ -259,8 +262,8 @@ fun TerminalCanvasView(
                 }
             }
     ) {
-        val availWidthPx = with(density) { maxWidth.toPx() - 12.dp.toPx() }
-        val availHeightPx = with(density) { maxHeight.toPx() - 8.dp.toPx() }
+        val availWidthPx = with(density) { (maxWidth.toPx() - 20.dp.toPx()).coerceAtLeast(charWidthPx * 24f) }
+        val availHeightPx = with(density) { (maxHeight.toPx() - 10.dp.toPx()).coerceAtLeast(lineHeightPx * 8f) }
         val cols = (availWidthPx / charWidthPx).toInt().coerceIn(24, 220)
         val rows = (availHeightPx / lineHeightPx).toInt().coerceIn(8, 100)
 
@@ -324,7 +327,7 @@ fun TerminalCanvasView(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             items(
                 count = allLines.size,
@@ -405,7 +408,7 @@ fun TerminalCanvasView(
                 shadowElevation = 4.dp
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(

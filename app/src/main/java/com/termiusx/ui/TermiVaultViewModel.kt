@@ -152,11 +152,6 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
 
     // --- Connection Launchers ---
 
-    fun launchLocalShell(): String {
-        val prefs = preferences.value
-        return sessionManager.openLocalShell(prefs.defaultThemeId, prefs.autoRecordLogs)
-    }
-
     fun connectHost(host: HostEntity): String {
         val prefs = preferences.value
         return sessionManager.openHostSession(host, prefs.defaultThemeId, prefs.autoRecordLogs)
@@ -177,11 +172,32 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
         val cleaned = targetSpec.trim()
         val userPart = if (cleaned.contains("@")) cleaned.substringBefore("@") else "root"
         val hostAndPort = if (cleaned.contains("@")) cleaned.substringAfter("@") else cleaned
-        val hostAddr = if (hostAndPort.contains(":")) hostAndPort.substringBefore(":") else hostAndPort
-        val portNum = if (hostAndPort.contains(":")) {
-            hostAndPort.substringAfter(":").toIntOrNull() ?: protocol.defaultPort
-        } else {
-            protocol.defaultPort
+        val (hostAddr, portNum) = when {
+            hostAndPort.startsWith("[") -> {
+                val closeIdx = hostAndPort.indexOf(']')
+                if (closeIdx > 1) {
+                    val addr = hostAndPort.substring(1, closeIdx)
+                    val rest = hostAndPort.substring(closeIdx + 1)
+                    val parsedPort = if (rest.startsWith(":")) {
+                        rest.drop(1).toIntOrNull() ?: protocol.defaultPort
+                    } else {
+                        protocol.defaultPort
+                    }
+                    addr to parsedPort
+                } else {
+                    hostAndPort.trim('[', ']') to protocol.defaultPort
+                }
+            }
+            hostAndPort.count { it == ':' } > 1 -> {
+                // Bare IPv6 address without port
+                hostAndPort to protocol.defaultPort
+            }
+            hostAndPort.contains(":") -> {
+                val addr = hostAndPort.substringBefore(":")
+                val parsedPort = hostAndPort.substringAfter(":").toIntOrNull() ?: protocol.defaultPort
+                addr to parsedPort
+            }
+            else -> hostAndPort to protocol.defaultPort
         }
 
         val entity = HostEntity(
@@ -269,7 +285,7 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
             try {
                 val generated = SshKeyGenerator.generate(
                     algorithm = algorithm,
-                    comment = label.ifBlank { "termiusx" },
+                    comment = label.ifBlank { "vault" },
                     passphrase = passphrase
                 )
                 repository.saveKeychain(
@@ -454,6 +470,7 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     fun setAppThemeMode(mode: AppThemeMode) = viewModelScope.launch { prefsRepository.updateAppThemeMode(mode) }
     fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateDynamicColor(enabled) }
     fun setDefaultTheme(themeId: String) = viewModelScope.launch { prefsRepository.updateTheme(themeId) }
+    fun setTerminalFont(fontId: String) = viewModelScope.launch { prefsRepository.updateTerminalFont(fontId) }
     fun setFontSize(sizeSp: Float) = viewModelScope.launch { prefsRepository.updateFontSize(sizeSp) }
     fun setCursorStyle(style: CursorStyle) = viewModelScope.launch { prefsRepository.updateCursorStyle(style) }
     fun setCursorBlink(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateCursorBlink(enabled) }

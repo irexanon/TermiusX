@@ -4,6 +4,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -106,35 +107,38 @@ data class TermiVaultExtras(
     val isDark: Boolean
 )
 
-private val DarkExtras = TermiVaultExtras(
-    statusConnected = DarkStatusConnected,
-    statusConnecting = DarkStatusConnecting,
-    statusSftp = DarkStatusSftp,
-    statusTunnel = DarkStatusTunnel,
-    statusLocal = DarkStatusLocal,
-    statusTelnet = DarkStatusTelnet,
-    keycapSurface = DarkSurfaceContainer,
-    keycapLatched = DarkPrimaryContainer,
-    onKeycapLatched = DarkOnPrimaryContainer,
-    splashBackground = Color(0xFF10141F),
-    isDark = true
-)
+private fun buildExtras(darkTheme: Boolean, colorScheme: ColorScheme): TermiVaultExtras =
+    if (darkTheme) {
+        TermiVaultExtras(
+            statusConnected = DarkStatusConnected,
+            statusConnecting = DarkStatusConnecting,
+            statusSftp = colorScheme.primary,
+            statusTunnel = DarkStatusTunnel,
+            statusLocal = DarkStatusLocal,
+            statusTelnet = DarkStatusTelnet,
+            keycapSurface = colorScheme.surfaceContainer,
+            keycapLatched = colorScheme.primaryContainer,
+            onKeycapLatched = colorScheme.onPrimaryContainer,
+            splashBackground = DarkBackground,
+            isDark = true
+        )
+    } else {
+        TermiVaultExtras(
+            statusConnected = LightStatusConnected,
+            statusConnecting = LightStatusConnecting,
+            statusSftp = colorScheme.primary,
+            statusTunnel = LightStatusTunnel,
+            statusLocal = LightStatusLocal,
+            statusTelnet = LightStatusTelnet,
+            keycapSurface = colorScheme.surfaceContainerLowest,
+            keycapLatched = colorScheme.primaryContainer,
+            onKeycapLatched = colorScheme.onPrimaryContainer,
+            splashBackground = DarkBackground,
+            isDark = false
+        )
+    }
 
-private val LightExtras = TermiVaultExtras(
-    statusConnected = LightStatusConnected,
-    statusConnecting = LightStatusConnecting,
-    statusSftp = LightStatusSftp,
-    statusTunnel = LightStatusTunnel,
-    statusLocal = LightStatusLocal,
-    statusTelnet = LightStatusTelnet,
-    keycapSurface = LightSurfaceLowest,
-    keycapLatched = LightPrimaryContainer,
-    onKeycapLatched = LightOnPrimaryContainer,
-    splashBackground = Color(0xFF10141F),
-    isDark = false
-)
-
-val LocalTermiVaultExtras = staticCompositionLocalOf { DarkExtras }
+val LocalTermiVaultExtras = staticCompositionLocalOf { buildExtras(true, TermiVaultDarkScheme) }
 
 val TermiVaultThemeExtras: TermiVaultExtras
     @Composable
@@ -188,7 +192,7 @@ fun TermiVaultTheme(
         darkTheme -> TermiVaultDarkScheme
         else -> TermiVaultLightScheme
     }
-    val extras = if (darkTheme) DarkExtras else LightExtras
+    val extras = remember(darkTheme, colorScheme) { buildExtras(darkTheme, colorScheme) }
 
     CompositionLocalProvider(LocalTermiVaultExtras provides extras) {
         MaterialTheme(

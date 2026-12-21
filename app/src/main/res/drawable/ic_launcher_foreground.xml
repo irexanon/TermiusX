@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/termivault_icon_m3e_1797627761247"
+        android:drawable="@drawable/ic_launcher_art"
         android:gravity="center" />
 </layer-list>

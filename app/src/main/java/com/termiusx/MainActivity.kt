@@ -11,12 +11,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -28,17 +24,15 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -64,10 +58,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -85,14 +83,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,14 +103,12 @@ import com.termiusx.data.preferences.AppThemeMode
 import com.termiusx.ui.MainDestination
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.VaultCategory
-import com.termiusx.ui.components.ExpressiveSplashReveal
 import com.termiusx.ui.security.BiometricLockOverlay
 import com.termiusx.ui.security.HostKeyVerificationDialog
 import com.termiusx.ui.settings.SettingsScreen
 import com.termiusx.ui.sftp.SftpScreen
 import com.termiusx.ui.terminal.TerminalWorkspaceScreen
 import com.termiusx.ui.theme.TermiVaultTheme
-import com.termiusx.ui.theme.TermiVaultThemeExtras
 import com.termiusx.ui.vaults.VaultsScreen
 import kotlinx.coroutines.launch
 
@@ -160,7 +154,6 @@ class MainActivity : FragmentActivity() {
                     BiometricManager.from(this).canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
                 }
                 var biometricError by remember { mutableStateOf<String?>(null) }
-                var showSplash by rememberSaveable { mutableStateOf(true) }
 
                 fun launchBiometricPrompt() {
                     if (!deviceSupportsAuth) {
@@ -168,6 +161,7 @@ class MainActivity : FragmentActivity() {
                         return
                     }
                     biometricError = null
+                    val appLabel = getString(R.string.app_name)
                     val executor = ContextCompat.getMainExecutor(this)
                     val prompt = BiometricPrompt(
                         this,
@@ -179,7 +173,10 @@ class MainActivity : FragmentActivity() {
                             }
 
                             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                                biometricError = errString.toString()
+                                val isUserCancel = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                                    errorCode == BiometricPrompt.ERROR_CANCELED
+                                biometricError = if (isUserCancel) null else errString.toString()
                             }
 
                             override fun onAuthenticationFailed() {
@@ -188,7 +185,7 @@ class MainActivity : FragmentActivity() {
                         }
                     )
                     val promptInfo = BiometricPrompt.PromptInfo.Builder()
-                        .setTitle("Unlock TermiusX")
+                        .setTitle("Unlock $appLabel")
                         .setSubtitle("Access your encrypted SSH keys and hosts")
                         .setAllowedAuthenticators(authenticators)
                         .build()
@@ -200,7 +197,6 @@ class MainActivity : FragmentActivity() {
                         viewModel = viewModel,
                         deviceSupportsAuth = deviceSupportsAuth,
                         biometricError = biometricError,
-                        splashActive = showSplash,
                         onRequestUnlock = { launchBiometricPrompt() },
                         onTerminalDarkBarOverride = { terminalDarkBarOverride = it },
                         onScreenPrivacyChanged = { enabled ->
@@ -211,10 +207,6 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     )
-
-                    if (showSplash) {
-                        ExpressiveSplashReveal(onFinished = { showSplash = false })
-                    }
                 }
             }
         }
@@ -226,7 +218,6 @@ private fun TermiVaultAppRoot(
     viewModel: TermiVaultViewModel,
     deviceSupportsAuth: Boolean,
     biometricError: String?,
-    splashActive: Boolean,
     onRequestUnlock: () -> Unit,
     onTerminalDarkBarOverride: (Boolean?) -> Unit,
     onScreenPrivacyChanged: (Boolean) -> Unit
@@ -246,7 +237,7 @@ private fun TermiVaultAppRoot(
     val sftpTabs by viewModel.sessionManager.sftpTabs.collectAsStateWithLifecycle()
     val hostKeyPrompt by viewModel.sessionManager.hostKeyPrompt.collectAsStateWithLifecycle()
 
-    val extras = TermiVaultThemeExtras
+    val appName = stringResource(R.string.app_name)
     var currentDestinationName by rememberSaveable { mutableStateOf(MainDestination.VAULTS.name) }
     val currentDestination = remember(currentDestinationName) {
         runCatching { MainDestination.valueOf(currentDestinationName) }.getOrDefault(MainDestination.VAULTS)
@@ -276,7 +267,6 @@ private fun TermiVaultAppRoot(
         onScreenPrivacyChanged(prefs.screenPrivacyEnabled)
     }
 
-    // Reuse a single ToneGenerator and release native AudioTrack on dispose (prevents AudioTrack leak)
     DisposableEffect(prefs.audibleBell) {
         val generator = if (prefs.audibleBell) {
             runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 60) }.getOrNull()
@@ -292,9 +282,8 @@ private fun TermiVaultAppRoot(
         }
     }
 
-    // Trigger biometric prompt cleanly once the splash reveal finishes
-    LaunchedEffect(isLocked, splashActive) {
-        if (isLocked && !splashActive) {
+    LaunchedEffect(isLocked) {
+        if (isLocked) {
             onRequestUnlock()
         }
     }
@@ -354,28 +343,37 @@ private fun TermiVaultAppRoot(
                             .verticalScroll(rememberScrollState())
                             .padding(vertical = 12.dp)
                     ) {
-                        // Branded Local Vault Header
+                        // Branded Vault Header
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 18.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                painter = painterResource(id = R.drawable.ic_splash_mark),
-                                contentDescription = stringResource(R.string.app_name),
-                                tint = Color.Unspecified,
-                                modifier = Modifier.size(44.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(Color(0xFF0E1422)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_splash_mark),
+                                    contentDescription = appName,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = stringResource(R.string.app_name),
+                                    text = appName,
                                     style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "SSH • SFTP • Terminal",
+                                    text = "Encrypted SSH Vault",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -387,7 +385,7 @@ private fun TermiVaultAppRoot(
                             modifier = Modifier.padding(vertical = 6.dp)
                         )
 
-                        DrawerSectionLabel("TOOLS")
+                        DrawerSectionLabel("VAULT TOOLS")
 
                         val vaultItems = listOf(
                             Triple(VaultCategory.HOSTS, Icons.Filled.Dns, hosts.size),
@@ -432,6 +430,7 @@ private fun TermiVaultAppRoot(
                                                     MaterialTheme.colorScheme.onSurfaceVariant
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                             )
                                         }
@@ -445,54 +444,7 @@ private fun TermiVaultAppRoot(
                             )
                         }
 
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.padding(vertical = 10.dp)
-                        )
-
-                        DrawerSectionLabel("WORKSPACE")
-
-                        DrawerActionItem(
-                            icon = Icons.Filled.Terminal,
-                            iconTint = MaterialTheme.colorScheme.primary,
-                            label = "Local Terminal",
-                            badgeText = if (terminalTabs.isNotEmpty()) "${terminalTabs.size}" else null,
-                            selected = false,
-                            onClick = {
-                                viewModel.launchLocalShell()
-                                navigateTo(MainDestination.TERMINAL)
-                                scope.launch { drawerState.close() }
-                            },
-                            testTag = "drawer_local_terminal"
-                        )
-
-                        DrawerActionItem(
-                            icon = Icons.Filled.FolderOpen,
-                            iconTint = extras.statusSftp,
-                            label = "SFTP Browser",
-                            badgeText = if (sftpTabs.isNotEmpty()) "${sftpTabs.size}" else null,
-                            selected = currentDestination == MainDestination.SFTP,
-                            onClick = {
-                                navigateTo(MainDestination.SFTP)
-                                scope.launch { drawerState.close() }
-                            },
-                            testTag = "drawer_sftp"
-                        )
-
-                        DrawerActionItem(
-                            icon = Icons.Filled.Settings,
-                            iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            label = "Settings",
-                            badgeText = null,
-                            selected = currentDestination == MainDestination.SETTINGS,
-                            onClick = {
-                                navigateTo(MainDestination.SETTINGS)
-                                scope.launch { drawerState.close() }
-                            },
-                            testTag = "drawer_settings"
-                        )
-
-                        if (prefs.biometricLockEnabled) {
+                        if (prefs.biometricLockEnabled && deviceSupportsAuth) {
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier.padding(vertical = 10.dp)
@@ -513,7 +465,7 @@ private fun TermiVaultAppRoot(
                                 },
                                 label = {
                                     Text(
-                                        text = "Lock TermiusX",
+                                        text = "Lock $appName",
                                         style = MaterialTheme.typography.labelLarge
                                     )
                                 },
@@ -567,6 +519,13 @@ private fun TermiVaultAppRoot(
                                     onClick = { navigateTo(dest) },
                                     icon = { DestinationIcon(dest, selected, terminalTabs.size, sftpTabs.size) },
                                     label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
                                     modifier = Modifier.testTag("nav_${dest.route}")
                                 )
                             }
@@ -594,10 +553,48 @@ private fun TermiVaultAppRoot(
                     snackbarHost = {
                         SnackbarHost(
                             hostState = snackbarHostState,
-                            modifier = Modifier
-                                .imePadding()
-                                .padding(bottom = if (isActiveTerminalScreen) 108.dp else 88.dp)
+                            modifier = Modifier.imePadding()
                         )
+                    },
+                    bottomBar = {
+                        if (!isActiveTerminalScreen) {
+                            Column {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                    thickness = 0.5.dp
+                                )
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    tonalElevation = 0.dp,
+                                    windowInsets = WindowInsets.navigationBars
+                                ) {
+                                    MainDestination.entries.forEach { dest ->
+                                        val selected = currentDestination == dest
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { navigateTo(dest) },
+                                            icon = { DestinationIcon(dest, selected, terminalTabs.size, sftpTabs.size) },
+                                            label = {
+                                                Text(
+                                                    text = dest.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                            ),
+                                            modifier = Modifier.testTag("nav_${dest.route}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 ) { innerPadding ->
                     Box(
@@ -614,19 +611,6 @@ private fun TermiVaultAppRoot(
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onNavigate = { navigateTo(it) }
                         )
-
-                        // Floating Pill Navigation Dock — tucks away on active terminal sessions
-                        if (!isActiveTerminalScreen) {
-                            FloatingPillNavDock(
-                                currentDestination = currentDestination,
-                                terminalCount = terminalTabs.size,
-                                sftpCount = sftpTabs.size,
-                                onSelect = { navigateTo(it) },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(horizontal = 12.dp, vertical = 12.dp)
-                            )
-                        }
                     }
                 }
             }
@@ -656,63 +640,6 @@ private fun DrawerSectionLabel(text: String) {
         style = MaterialTheme.typography.labelSmall,
         letterSpacing = 0.9.sp,
         modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
-    )
-}
-
-@Composable
-private fun DrawerActionItem(
-    icon: ImageVector,
-    iconTint: Color,
-    label: String,
-    badgeText: String?,
-    selected: Boolean,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    NavigationDrawerItem(
-        selected = selected,
-        onClick = onClick,
-        icon = {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else iconTint,
-                modifier = Modifier.size(20.dp)
-            )
-        },
-        label = {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge
-            )
-        },
-        badge = {
-            if (!badgeText.isNullOrBlank()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(
-                        text = badgeText,
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
-            }
-        },
-        colors = NavigationDrawerItemDefaults.colors(
-            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            unselectedContainerColor = Color.Transparent,
-            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            unselectedTextColor = MaterialTheme.colorScheme.onSurface
-        ),
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .testTag(testTag)
     )
 }
 
@@ -784,98 +711,3 @@ private fun DestinationIcon(
         Icon(icon, contentDescription = dest.label)
     }
 }
-
-@Composable
-private fun FloatingPillNavDock(
-    currentDestination: MainDestination,
-    terminalCount: Int,
-    sftpCount: Int,
-    onSelect: (MainDestination) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = CircleShape,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        shadowElevation = 10.dp,
-        tonalElevation = 4.dp,
-        modifier = modifier
-            .widthIn(max = 420.dp)
-            .height(64.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            MainDestination.entries.forEach { dest ->
-                val isCurrent = currentDestination == dest
-                val bg by animateColorAsState(
-                    targetValue = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                    animationSpec = tween(180),
-                    label = "dock_bg_${dest.route}"
-                )
-                val fg by animateColorAsState(
-                    targetValue = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                    animationSpec = tween(180),
-                    label = "dock_fg_${dest.route}"
-                )
-                val count = when (dest) {
-                    MainDestination.TERMINAL -> terminalCount
-                    MainDestination.SFTP -> sftpCount
-                    else -> 0
-                }
-                val icon = when (dest) {
-                    MainDestination.VAULTS -> if (isCurrent) Icons.Filled.Dns else Icons.Outlined.Dns
-                    MainDestination.TERMINAL -> if (isCurrent) Icons.Filled.Terminal else Icons.Outlined.Terminal
-                    MainDestination.SFTP -> if (isCurrent) Icons.Filled.FolderOpen else Icons.Outlined.FolderOpen
-                    MainDestination.SETTINGS -> if (isCurrent) Icons.Filled.Settings else Icons.Outlined.Settings
-                }
-
-                Surface(
-                    onClick = { onSelect(dest) },
-                    color = bg,
-                    contentColor = fg,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .height(52.dp)
-                        .semantics { selected = isCurrent }
-                        .testTag("nav_${dest.route}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = if (isCurrent) 16.dp else 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (count > 0) {
-                            BadgedBox(
-                                badge = {
-                                    Badge(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    ) {
-                                        Text("$count", fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            ) {
-                                Icon(icon, contentDescription = dest.label, modifier = Modifier.size(22.dp))
-                            }
-                        } else {
-                            Icon(icon, contentDescription = dest.label, modifier = Modifier.size(22.dp))
-                        }
-                        if (isCurrent) {
-                            Text(
-                                text = dest.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-

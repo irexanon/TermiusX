@@ -5,7 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Fingerprint
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,8 +50,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -55,7 +61,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.termiusx.R
 import com.termiusx.ssh.HostKeyVerificationPrompt
-import com.termiusx.ui.components.expressiveCookieShape
 import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.rememberReducedMotion
 
@@ -64,10 +69,11 @@ fun BiometricLockOverlay(
     authError: String?,
     onUnlockClick: () -> Unit
 ) {
+    val appName = stringResource(R.string.app_name)
     val reducedMotion = rememberReducedMotion()
     var appeared by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (appeared || reducedMotion) 1f else 0.88f,
+        targetValue = if (appeared || reducedMotion) 1f else 0.90f,
         animationSpec = if (reducedMotion) tween(0) else spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow
@@ -81,41 +87,63 @@ fun BiometricLockOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .systemBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 28.dp, vertical = 32.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier.widthIn(max = 400.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(104.dp)
-                    .scale(scale)
-                    .clip(expressiveCookieShape(8, 0.08f))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .size(100.dp)
+                    .scale(scale),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Lock,
-                    contentDescription = "Locked",
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(44.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(92.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(Color(0xFF0E1422)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_splash_mark),
+                        contentDescription = appName,
+                        tint = Color.Unspecified,
+                        modifier = Modifier.size(64.dp)
+                    )
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = "Locked",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
 
-            Spacer(Modifier.height(2.dp))
-
             Text(
-                text = "${stringResource(R.string.app_name)} Locked",
+                text = "$appName Locked",
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Authenticate with biometrics or your device PIN to decrypt your SSH keys, hosts, and saved credentials.",
+                text = "Authenticate with biometrics or your device PIN to unlock your encrypted SSH keys, hosts, and saved credentials.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -147,7 +175,7 @@ fun BiometricLockOverlay(
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
 
             Button(
                 onClick = onUnlockClick,
@@ -164,15 +192,16 @@ fun BiometricLockOverlay(
                 Icon(Icons.Filled.Fingerprint, contentDescription = null)
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "Unlock TermiusX",
+                    text = "Unlock $appName",
                     style = MaterialTheme.typography.labelLarge
                 )
             }
 
             Text(
-                text = "100% offline • Encrypted via Android Keystore",
+                text = "Local encrypted vault • Protected by Android Keystore",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
             )
         }
     }
@@ -185,10 +214,12 @@ fun HostKeyVerificationDialog(
 ) {
     val clipboard = LocalClipboardManager.current
     var copied by remember(prompt.fingerprintSha256) { mutableStateOf(false) }
+    var acknowledgedMismatch by remember(prompt.fingerprintSha256) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = { onDecision(false) },
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
         icon = {
             Icon(
                 imageVector = if (prompt.isMismatchWarning) Icons.Filled.Warning else Icons.Filled.Security,
@@ -206,7 +237,10 @@ fun HostKeyVerificationDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 if (prompt.isMismatchWarning) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -222,7 +256,7 @@ fun HostKeyVerificationDialog(
                     }
                 } else {
                     Text(
-                        text = "First connection to ${prompt.hostAddress}:${prompt.port}. Verify the server's ${prompt.keyType} fingerprint before trusting it in your local Known Hosts store.",
+                        text = "First connection to ${prompt.hostAddress}:${prompt.port}. Verify the server's ${prompt.keyType} fingerprint before saving it in Known Hosts.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -301,11 +335,34 @@ fun HostKeyVerificationDialog(
                         }
                     }
                 }
+
+                if (prompt.isMismatchWarning) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { acknowledgedMismatch = !acknowledgedMismatch }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Checkbox(
+                            checked = acknowledgedMismatch,
+                            onCheckedChange = { acknowledgedMismatch = it }
+                        )
+                        Text(
+                            text = "I verified this key change is expected",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = { onDecision(true) },
+                enabled = !prompt.isMismatchWarning || acknowledgedMismatch,
+                shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (prompt.isMismatchWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     contentColor = if (prompt.isMismatchWarning) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
@@ -321,6 +378,7 @@ fun HostKeyVerificationDialog(
         dismissButton = {
             TextButton(
                 onClick = { onDecision(false) },
+                shape = CircleShape,
                 modifier = Modifier.testTag("btn_reject_host_key")
             ) {
                 Text("Cancel")
