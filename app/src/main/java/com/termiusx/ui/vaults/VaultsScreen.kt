@@ -98,9 +98,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import com.termiusx.R
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -151,6 +153,12 @@ fun VaultsScreen(
     val activeTunnels by viewModel.sessionManager.activeTunnels.collectAsStateWithLifecycle()
     val reducedMotion = rememberReducedMotion()
     val extras = TermiVaultThemeExtras
+    val appName = stringResource(R.string.app_name)
+    val allTags = remember(hosts) {
+        hosts.flatMap { h -> h.tags.split(",").map { it.trim() }.filter { it.isNotEmpty() } }
+            .distinct()
+            .sorted()
+    }
 
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
     var fabMenuExpanded by remember { mutableStateOf(false) }
@@ -323,6 +331,45 @@ fun VaultsScreen(
                 }
             }
 
+            // Tag filter strip when Hosts have tags
+            if (selectedCategory == VaultCategory.HOSTS && allTags.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = selectedTag == null,
+                        onClick = { if (selectedTag != null) viewModel.selectTagFilter(selectedTag) },
+                        shape = CircleShape,
+                        border = null,
+                        label = { Text("All") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    )
+                    allTags.forEach { tag ->
+                        FilterChip(
+                            selected = selectedTag == tag,
+                            onClick = { viewModel.selectTagFilter(tag) },
+                            shape = CircleShape,
+                            border = null,
+                            label = { Text("#$tag") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                    }
+                }
+            }
+
             // Section Content
             when (selectedCategory) {
                 VaultCategory.HOSTS -> {
@@ -356,9 +403,9 @@ fun VaultsScreen(
                     )
                 }
                 VaultCategory.KEYCHAIN -> KeychainSection(keychain, searchQuery, viewModel)
-                VaultCategory.PORT_FORWARDING -> PortForwardingSection(portForwards, hosts, activeTunnels, viewModel)
+                VaultCategory.PORT_FORWARDING -> PortForwardingSection(portForwards, hosts, activeTunnels, searchQuery, viewModel)
                 VaultCategory.SNIPPETS -> SnippetsSection(snippets, activeTerminalTabs, searchQuery, viewModel, onOpenTerminalWorkspace)
-                VaultCategory.KNOWN_HOSTS -> KnownHostsSection(knownHosts, viewModel)
+                VaultCategory.KNOWN_HOSTS -> KnownHostsSection(knownHosts, searchQuery, viewModel)
                 VaultCategory.LOGS -> SessionLogsSection(sessionLogs, searchQuery, viewModel)
             }
         }
@@ -373,6 +420,7 @@ fun VaultsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f))
+                    .semantics { contentDescription = "Close create menu" }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -380,12 +428,12 @@ fun VaultsScreen(
             )
         }
 
-        // Signature Material 3 Expressive Expanding FAB Menu (floats above pill dock)
+        // Standard Material 3 Expanding FAB Menu
         if (selectedCategory == VaultCategory.HOSTS) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 18.dp, bottom = if (isExpandedScreen) 24.dp else 98.dp),
+                    .padding(end = 18.dp, bottom = 20.dp),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -398,16 +446,6 @@ fun VaultsScreen(
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        FabMenuPill(
-                            icon = Icons.Filled.Terminal,
-                            label = "Local Terminal",
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                        ) {
-                            fabMenuExpanded = false
-                            viewModel.launchLocalShell()
-                            onOpenTerminalWorkspace()
-                        }
                         FabMenuPill(
                             icon = Icons.Filled.Bolt,
                             label = "Quick Connect",
@@ -442,10 +480,10 @@ fun VaultsScreen(
                     onClick = { fabMenuExpanded = !fabMenuExpanded },
                     color = if (fabMenuExpanded) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primary,
                     contentColor = if (fabMenuExpanded) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
-                    shape = if (fabMenuExpanded) CircleShape else RoundedCornerShape(22.dp),
+                    shape = if (fabMenuExpanded) CircleShape else RoundedCornerShape(16.dp),
                     shadowElevation = 6.dp,
                     modifier = Modifier
-                        .size(62.dp)
+                        .size(56.dp)
                         .testTag("fab_termius_add")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -453,7 +491,7 @@ fun VaultsScreen(
                             imageVector = Icons.Filled.Add,
                             contentDescription = if (fabMenuExpanded) "Close create menu" else "Create host or group",
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(24.dp)
                                 .rotate(fabRotation)
                         )
                     }
@@ -504,7 +542,7 @@ fun VaultsScreen(
     pendingDeleteHost?.let { host ->
         ConfirmDestructiveDialog(
             title = "Delete Host?",
-            message = "Remove '${host.label.ifBlank { host.address }}' from TermiusX? This cannot be undone.",
+            message = "Remove '${host.label.ifBlank { host.address }}' from $appName? This cannot be undone.",
             confirmLabel = "Delete Host",
             onConfirm = {
                 viewModel.deleteHost(host)
@@ -589,6 +627,8 @@ private fun HostsSection(
         filteredHosts.filter { it.groupId == null || it.groupId !in groupIds }
     }
 
+    val groupMap = remember(groups) { groups.associateBy { it.id } }
+    val extras = TermiVaultThemeExtras
     val hasActiveFilter = searchQuery.isNotBlank() || selectedTag != null
 
     Row(modifier = Modifier.fillMaxSize()) {
@@ -600,7 +640,7 @@ private fun HostsSection(
                 start = 16.dp,
                 end = 16.dp,
                 top = 6.dp,
-                bottom = if (isExpandedScreen) 104.dp else 176.dp
+                bottom = 96.dp
             ),
             verticalArrangement = Arrangement.Top
         ) {
@@ -637,7 +677,7 @@ private fun HostsSection(
                                     GroupHeaderTile(
                                         group = group,
                                         hostCount = children.size,
-                                        hasVisibleChildren = group.isExpanded && children.isNotEmpty(),
+                                        hasVisibleChildren = group.isExpanded && children.isNotEmpty() && !gridView,
                                         onToggle = { onToggleGroup(group) },
                                         onEdit = { onEditGroup(group) }
                                     )
@@ -650,6 +690,7 @@ private fun HostsSection(
                                         Box(modifier = Modifier.padding(top = 10.dp)) {
                                             HostGridRow(
                                                 pair = pair,
+                                                groupMap = groupMap,
                                                 isExpandedScreen = isExpandedScreen,
                                                 inspectedHost = inspectedHost,
                                                 onTap = { if (isExpandedScreen) onInspectHost(it) else onConnectHost(it) },
@@ -666,6 +707,7 @@ private fun HostsSection(
                                         Box(modifier = Modifier.padding(top = 3.dp)) {
                                             HostSegmentedRow(
                                                 host = host,
+                                                parentGroup = group,
                                                 index = idx + 1,
                                                 count = children.size + 1,
                                                 isSelected = isExpandedScreen && inspectedHost?.id == host.id,
@@ -685,18 +727,13 @@ private fun HostsSection(
                 }
 
                 // Ungrouped Hosts
-                item(key = "header_hosts") {
-                    SectionHeading(
-                        title = "Saved Hosts",
-                        modifier = Modifier.padding(top = 18.dp, bottom = 8.dp),
-                        trailing = if (hosts.isEmpty()) {
-                            {
-                                TextButton(onClick = onNewHost, shape = CircleShape) {
-                                    Text("+ Add Host")
-                                }
-                            }
-                        } else null
-                    )
+                if (ungroupedHosts.isNotEmpty() || groups.isNotEmpty()) {
+                    item(key = "header_hosts") {
+                        SectionHeading(
+                            title = if (groups.isNotEmpty()) "Ungrouped Hosts" else "Saved Hosts",
+                            modifier = Modifier.padding(top = 18.dp, bottom = 8.dp)
+                        )
+                    }
                 }
 
                 if (ungroupedHosts.isEmpty() && groups.isEmpty()) {
@@ -760,6 +797,7 @@ private fun HostsSection(
                         Box(modifier = Modifier.padding(top = if (idx == 0) 0.dp else 10.dp)) {
                             HostGridRow(
                                 pair = pair,
+                                groupMap = groupMap,
                                 isExpandedScreen = isExpandedScreen,
                                 inspectedHost = inspectedHost,
                                 onTap = { if (isExpandedScreen) onInspectHost(it) else onConnectHost(it) },
@@ -776,6 +814,7 @@ private fun HostsSection(
                         Box(modifier = Modifier.padding(top = if (idx == 0) 0.dp else 3.dp)) {
                             HostSegmentedRow(
                                 host = host,
+                                parentGroup = groupMap[host.groupId],
                                 index = idx,
                                 count = ungroupedHosts.size,
                                 isSelected = isExpandedScreen && inspectedHost?.id == host.id,
@@ -813,7 +852,7 @@ private fun HostsSection(
                     }
                 } else {
                     val protocol = runCatching { ConnectionProtocol.valueOf(target.protocol) }.getOrDefault(ConnectionProtocol.SSH)
-                    val badge = HostIconStyle.fromId(if (protocol == ConnectionProtocol.LOCAL) "local" else target.osIcon)
+                    val badge = HostIconStyle.fromId(target.osIcon)
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -824,8 +863,8 @@ private fun HostsSection(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             ExpressiveIconMedallion(
                                 icon = badge.icon,
-                                containerColor = badge.tint.copy(alpha = 0.2f),
-                                contentColor = badge.tint,
+                                containerColor = badge.containerFor(extras.isDark),
+                                contentColor = badge.tintFor(extras.isDark),
                                 size = 56.dp,
                                 iconSize = 28.dp,
                                 shape = expressiveCookieShape(8, 0.06f)
@@ -845,6 +884,10 @@ private fun HostsSection(
                             }
                         }
 
+                        val resolvedUser = target.username.ifBlank {
+                            groupMap[target.groupId]?.defaultUsername?.takeIf { it.isNotBlank() } ?: "root"
+                        }
+                        val resolvedPort = target.port ?: groupMap[target.groupId]?.defaultPort ?: protocol.defaultPort
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             shape = RoundedCornerShape(18.dp),
@@ -857,8 +900,7 @@ private fun HostsSection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    if (protocol == ConnectionProtocol.LOCAL) "local /system/bin/sh"
-                                    else "${target.username.ifBlank { "inherited" }}@${target.address}:${target.port ?: protocol.defaultPort}",
+                                    "$resolvedUser@${target.address}:$resolvedPort",
                                     fontFamily = JetBrainsMonoFamily,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.primary
@@ -923,7 +965,7 @@ private fun HostsSection(
                             ) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Clone")
+                                Text("Duplicate")
                             }
                         }
                     }
@@ -936,6 +978,7 @@ private fun HostsSection(
 @Composable
 private fun HostGridRow(
     pair: List<HostEntity>,
+    groupMap: Map<Long, HostGroupEntity>,
     isExpandedScreen: Boolean,
     inspectedHost: HostEntity?,
     onTap: (HostEntity) -> Unit,
@@ -953,6 +996,7 @@ private fun HostGridRow(
             Box(modifier = Modifier.weight(1f)) {
                 HostGridCard(
                     host = host,
+                    parentGroup = groupMap[host.groupId],
                     isSelected = isExpandedScreen && inspectedHost?.id == host.id,
                     onTap = { onTap(host) },
                     onConnect = { onConnect(host) },
@@ -972,6 +1016,7 @@ private fun HostGridRow(
 @Composable
 private fun HostGridCard(
     host: HostEntity,
+    parentGroup: HostGroupEntity?,
     isSelected: Boolean,
     onTap: () -> Unit,
     onConnect: () -> Unit,
@@ -982,7 +1027,11 @@ private fun HostGridCard(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val protocol = runCatching { ConnectionProtocol.valueOf(host.protocol) }.getOrDefault(ConnectionProtocol.SSH)
-    val badge = HostIconStyle.fromId(if (protocol == ConnectionProtocol.LOCAL) "local" else host.osIcon)
+    val badge = HostIconStyle.fromId(host.osIcon)
+    val extras = TermiVaultThemeExtras
+    val resolvedUser = host.username.ifBlank {
+        parentGroup?.defaultUsername?.takeIf { it.isNotBlank() } ?: "root"
+    }
 
     Surface(
         onClick = onTap,
@@ -1004,8 +1053,8 @@ private fun HostGridCard(
             ) {
                 ExpressiveIconMedallion(
                     icon = badge.icon,
-                    containerColor = badge.tint.copy(alpha = 0.2f),
-                    contentColor = badge.tint,
+                    containerColor = badge.containerFor(extras.isDark),
+                    contentColor = badge.tintFor(extras.isDark),
                     size = 44.dp,
                     iconSize = 22.dp,
                     shape = RoundedCornerShape(16.dp)
@@ -1043,11 +1092,7 @@ private fun HostGridCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(end = 10.dp)
             )
-            val sub = if (protocol == ConnectionProtocol.LOCAL) {
-                "local shell"
-            } else {
-                "${host.username.ifBlank { "root" }}@${host.address}"
-            }
+            val sub = "$resolvedUser@${host.address}"
             Text(
                 text = sub,
                 fontFamily = JetBrainsMonoFamily,
@@ -1064,6 +1109,7 @@ private fun HostGridCard(
 @Composable
 private fun HostSegmentedRow(
     host: HostEntity,
+    parentGroup: HostGroupEntity?,
     index: Int,
     count: Int,
     isSelected: Boolean,
@@ -1076,8 +1122,12 @@ private fun HostSegmentedRow(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val protocol = runCatching { ConnectionProtocol.valueOf(host.protocol) }.getOrDefault(ConnectionProtocol.SSH)
-    val badge = HostIconStyle.fromId(if (protocol == ConnectionProtocol.LOCAL) "local" else host.osIcon)
+    val badge = HostIconStyle.fromId(host.osIcon)
     val extras = TermiVaultThemeExtras
+    val resolvedUser = host.username.ifBlank {
+        parentGroup?.defaultUsername?.takeIf { it.isNotBlank() } ?: "root"
+    }
+    val resolvedPort = host.port ?: parentGroup?.defaultPort ?: protocol.defaultPort
 
     Surface(
         onClick = onTap,
@@ -1095,8 +1145,8 @@ private fun HostSegmentedRow(
         ) {
             ExpressiveIconMedallion(
                 icon = badge.icon,
-                containerColor = badge.tint.copy(alpha = 0.2f),
-                contentColor = badge.tint,
+                containerColor = badge.containerFor(extras.isDark),
+                contentColor = badge.tintFor(extras.isDark),
                 size = 46.dp,
                 iconSize = 23.dp,
                 shape = RoundedCornerShape(16.dp)
@@ -1124,11 +1174,7 @@ private fun HostSegmentedRow(
                         )
                     }
                 }
-                val sub = if (protocol == ConnectionProtocol.LOCAL) {
-                    "Local Android Shell"
-                } else {
-                    "${host.username.ifBlank { "inherited" }}@${host.address}:${host.port ?: protocol.defaultPort}"
-                }
+                val sub = "$resolvedUser@${host.address}:$resolvedPort"
                 Text(
                     sub,
                     fontFamily = JetBrainsMonoFamily,

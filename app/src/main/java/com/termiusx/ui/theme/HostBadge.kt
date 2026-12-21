@@ -15,18 +15,23 @@ import androidx.compose.ui.graphics.vector.ImageVector
 enum class HostIconStyle(
     val id: String,
     val label: String,
-    val tint: Color,
+    val darkTint: Color,
+    val lightTint: Color,
     val icon: ImageVector
 ) {
-    LINUX("linux", "Linux", Color(0xFF00C48C), Icons.Filled.Dns),
-    UBUNTU("ubuntu", "Ubuntu", Color(0xFFE95420), Icons.Filled.Terminal),
-    DEBIAN("debian", "Debian", Color(0xFFD70A53), Icons.Filled.Code),
-    DOCKER("docker", "Container", Color(0xFF2496ED), Icons.Filled.ViewInAr),
-    CLOUD("cloud", "Cloud / VPS", Color(0xFFFF9900), Icons.Filled.Cloud),
-    RASPBERRY("pi", "Single Board", Color(0xFFC51A4A), Icons.Filled.Memory),
-    DATABASE("db", "Database", Color(0xFF38BDF8), Icons.Filled.Storage),
-    ROUTER("router", "Network", Color(0xFFA855F7), Icons.Filled.Router),
-    LOCAL("local", "Local Shell", Color(0xFFF59E0B), Icons.Filled.Terminal);
+    LINUX("linux", "Linux", Color(0xFF34D88A), Color(0xFF047857), Icons.Filled.Dns),
+    UBUNTU("ubuntu", "Ubuntu", Color(0xFFFF7A45), Color(0xFFC2410C), Icons.Filled.Terminal),
+    DEBIAN("debian", "Debian", Color(0xFFFF6B9D), Color(0xFFBE123C), Icons.Filled.Code),
+    DOCKER("docker", "Container", Color(0xFF66B2FF), Color(0xFF0369A1), Icons.Filled.ViewInAr),
+    CLOUD("cloud", "Cloud / VPS", Color(0xFFFFB547), Color(0xFFB45309), Icons.Filled.Cloud),
+    RASPBERRY("pi", "Board", Color(0xFFF472B6), Color(0xFF9F1239), Icons.Filled.Memory),
+    DATABASE("db", "Database", Color(0xFF4FD1FF), Color(0xFF0284C7), Icons.Filled.Storage),
+    ROUTER("router", "Network", Color(0xFFC084FC), Color(0xFF7E22CE), Icons.Filled.Router);
+
+    fun tintFor(isDark: Boolean): Color = if (isDark) darkTint else lightTint
+
+    fun containerFor(isDark: Boolean): Color =
+        if (isDark) darkTint.copy(alpha = 0.18f) else lightTint.copy(alpha = 0.14f)
 
     companion object {
         fun fromId(id: String?): HostIconStyle =

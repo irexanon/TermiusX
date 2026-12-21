@@ -16,14 +16,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
@@ -117,6 +123,7 @@ import com.termiusx.terminal.TransferState
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.components.ConfirmDestructiveDialog
 import com.termiusx.ui.components.EmptyOrFilteredState
+import com.termiusx.ui.components.expressiveGroupShape
 import com.termiusx.ui.components.formatByteCount
 import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.TermiVaultThemeExtras
@@ -207,9 +214,10 @@ fun SftpScreen(
                     if (sftpTabs.isEmpty()) {
                         Text(
                             text = "SFTP",
-                            style = MaterialTheme.typography.displaySmall,
+                            style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.padding(horizontal = 4.dp)
                         )
                     } else {
                         sftpTabs.forEach { tab ->
@@ -217,10 +225,12 @@ fun SftpScreen(
                             Surface(
                                 onClick = { viewModel.sessionManager.selectSftpTab(tab.id) },
                                 color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                shape = CircleShape
+                                shape = RoundedCornerShape(14.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(start = 14.dp, end = 0.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .padding(start = 12.dp, end = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -296,7 +306,7 @@ fun SftpScreen(
                 subtitle = "Browse remote directories, upload or download files, edit configs, and manage chmod permissions.",
                 actionLabel = "Select SSH Host",
                 onAction = { showHostPicker = true },
-                modifier = Modifier.padding(bottom = 84.dp)
+                modifier = Modifier.padding(bottom = 24.dp)
             )
         } else {
             // Tappable Breadcrumb Bar
@@ -485,7 +495,12 @@ fun SftpScreen(
 
             when {
                 activeTab.isLoading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -505,7 +520,8 @@ fun SftpScreen(
                         title = "SFTP Error",
                         subtitle = activeTab.errorMessage,
                         actionLabel = "Retry",
-                        onAction = { viewModel.sessionManager.navigateSftp(activeTab.id, activeTab.currentPath) }
+                        onAction = { viewModel.sessionManager.navigateSftp(activeTab.id, activeTab.currentPath) },
+                        modifier = Modifier.padding(bottom = 24.dp)
                     )
                 }
                 else -> {
@@ -561,12 +577,14 @@ fun SftpScreen(
                         }
                     } else {
                         LazyColumn(
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            items(visibleFiles, key = { it.fullPath }) { item ->
+                            itemsIndexed(visibleFiles, key = { _, it -> it.fullPath }) { idx, item ->
                                 SftpFileRow(
                                     item = item,
+                                    index = idx,
+                                    count = visibleFiles.size,
                                     onOpen = {
                                         if (item.isDirectory) {
                                             viewModel.sessionManager.navigateSftp(activeTab.id, item.fullPath)
@@ -686,7 +704,7 @@ fun SftpScreen(
                     )
                     if (transfers.any { it.state != TransferState.IN_PROGRESS }) {
                         TextButton(onClick = { viewModel.sessionManager.clearCompletedTransfers() }) {
-                            Text("Clear Done")
+                            Text("Clear Completed")
                         }
                     }
                 }
@@ -738,8 +756,14 @@ fun SftpScreen(
                                             } else {
                                                 formatByteCount(tx.bytesTransferred)
                                             }
+                                            val stateLabel = when (tx.state) {
+                                                TransferState.IN_PROGRESS -> "Transferring"
+                                                TransferState.COMPLETED -> "Completed"
+                                                TransferState.FAILED -> "Failed"
+                                                TransferState.CANCELLED -> "Cancelled"
+                                            }
                                             Text(
-                                                text = "${tx.hostLabel} • ${tx.state.name} • $bytesInfo",
+                                                text = "${tx.hostLabel} • $stateLabel • $bytesInfo",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -860,7 +884,10 @@ fun SftpScreen(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Permissions (chmod)", style = MaterialTheme.typography.headlineSmall) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
                         text = "${target.name} (${target.permissionsString})",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -972,44 +999,107 @@ fun SftpScreen(
 
     editFileTarget?.let { (item, initialContent) ->
         var content by remember(item.fullPath) { mutableStateOf(initialContent) }
-        AlertDialog(
-            onDismissRequest = { editFileTarget = null },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text(item.name, style = MaterialTheme.typography.titleLarge) },
-            text = {
-                OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it },
-                    textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 11.sp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(260.dp)
-                )
+        var confirmDiscard by remember(item.fullPath) { mutableStateOf(false) }
+        val isDirty = content != initialContent
+
+        Dialog(
+            onDismissRequest = {
+                if (isDirty) confirmDiscard = true else editFileTarget = null
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val tabId = activeTab?.id ?: return@Button
-                        scope.launch {
-                            viewModel.sessionManager.sftpWriteText(tabId, item.fullPath, content)
-                                .onSuccess {
-                                    viewModel.postMessage("Saved ${item.name}")
-                                    viewModel.sessionManager.navigateSftp(tabId, activeTab.currentPath)
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
+                    .imePadding()
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IconButton(onClick = {
+                            if (isDirty) confirmDiscard = true else editFileTarget = null
+                        }) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Close file editor",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = item.fullPath,
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val tabId = activeTab?.id ?: return@Button
+                                scope.launch {
+                                    viewModel.sessionManager.sftpWriteText(tabId, item.fullPath, content)
+                                        .onSuccess {
+                                            viewModel.postMessage("Saved ${item.name}")
+                                            viewModel.sessionManager.navigateSftp(tabId, activeTab.currentPath)
+                                        }
+                                        .onFailure { viewModel.postMessage("Save failed: ${it.message}") }
+                                    editFileTarget = null
                                 }
-                                .onFailure { viewModel.postMessage("Save failed: ${it.message}") }
-                            editFileTarget = null
+                            },
+                            shape = CircleShape
+                        ) {
+                            Text("Save")
                         }
                     }
-                ) { Text("Save Remote File") }
-            },
-            dismissButton = { TextButton(onClick = { editFileTarget = null }) { Text("Close") } }
-        )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    OutlinedTextField(
+                        value = content,
+                        onValueChange = { content = it },
+                        textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 13.sp, lineHeight = 19.sp),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(14.dp)
+                    )
+                }
+            }
+        }
+
+        if (confirmDiscard) {
+            ConfirmDestructiveDialog(
+                title = "Discard unsaved changes?",
+                message = "Your edits to '${item.name}' have not been saved to the remote server.",
+                confirmLabel = "Discard",
+                onConfirm = { editFileTarget = null },
+                onDismiss = { confirmDiscard = false }
+            )
+        }
     }
 }
 
 @Composable
 private fun SftpFileRow(
     item: SftpFileItem,
+    index: Int,
+    count: Int,
     onOpen: () -> Unit,
     onDownload: () -> Unit,
     onEditText: () -> Unit,
@@ -1018,15 +1108,14 @@ private fun SftpFileRow(
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val extras = TermiVaultThemeExtras
     var menuExpanded by remember { mutableStateOf(false) }
     val dateFormat = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
     val (fileIcon, fileTint) = rememberFileIconSpec(item)
 
-    Card(
+    Surface(
         onClick = onOpen,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        shape = RoundedCornerShape(20.dp)
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = expressiveGroupShape(index, count)
     ) {
         Row(
             modifier = Modifier
@@ -1095,11 +1184,6 @@ private fun SftpFileRow(
                             text = { Text("Preview / Edit Text") },
                             leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                             onClick = { menuExpanded = false; onEditText() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Download to Device") },
-                            leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null, tint = extras.statusSftp) },
-                            onClick = { menuExpanded = false; onDownload() }
                         )
                     }
                     DropdownMenuItem(

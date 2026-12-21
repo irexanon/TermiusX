@@ -58,15 +58,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -97,13 +94,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termiusx.data.local.ConnectionProtocol
 import com.termiusx.data.local.SnippetEntity
-import com.termiusx.data.preferences.CursorStyle
 import com.termiusx.terminal.SessionStatus
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.components.EmptyOrFilteredState
-import com.termiusx.ui.components.TerminalThemePreviewCard
+import com.termiusx.ui.components.TerminalAppearanceSheet
 import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.TermiVaultThemeExtras
+import com.termiusx.ui.theme.TerminalFontOption
 import com.termiusx.ui.theme.TerminalThemes
 import com.termiusx.ui.vaults.BroadcastSnippetDialog
 import com.termiusx.ui.vaults.QuickConnectDialog
@@ -140,6 +137,7 @@ fun TerminalWorkspaceScreen(
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.lastOrNull()
     val activeEmulator = activeTab?.let { viewModel.sessionManager.getEmulator(it.id) }
     val activeScheme = TerminalThemes.byId(activeTab?.themeId ?: prefs.defaultThemeId)
+    val selectedFontOption = TerminalFontOption.fromId(prefs.terminalFontId)
 
     // Empty Terminal Workspace State (Scaffold already provides system bar padding here)
     if (activeTab == null || activeEmulator == null) {
@@ -158,31 +156,21 @@ fun TerminalWorkspaceScreen(
                 EmptyOrFilteredState(
                     icon = Icons.Filled.Terminal,
                     title = "No Active Terminal Sessions",
-                    subtitle = "Connect to a saved SSH host from Hosts, run Quick Connect, or launch a Local Android Shell.",
-                    actionLabel = "Start Local Shell",
-                    onAction = { viewModel.launchLocalShell() },
+                    subtitle = "Connect to a saved server from Hosts or start an instant SSH / Telnet session with Quick Connect.",
+                    actionLabel = "Quick Connect",
+                    onAction = { showQuickConnect = true },
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(bottom = 24.dp)
+                OutlinedButton(
+                    onClick = onNavigateToVaults,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .padding(bottom = 16.dp)
+                        .testTag("term_empty_vaults_btn")
                 ) {
-                    OutlinedButton(
-                        onClick = { showQuickConnect = true },
-                        shape = CircleShape,
-                        modifier = Modifier.testTag("term_empty_quick_btn")
-                    ) {
-                        Text("Quick Connect")
-                    }
-                    OutlinedButton(
-                        onClick = onNavigateToVaults,
-                        shape = CircleShape,
-                        modifier = Modifier.testTag("term_empty_vaults_btn")
-                    ) {
-                        Text("Open Hosts")
-                    }
+                    Text("Open Hosts")
                 }
-                Spacer(Modifier.height(84.dp))
+                Spacer(Modifier.height(24.dp))
             }
         }
     } else {
@@ -291,6 +279,7 @@ fun TerminalWorkspaceScreen(
                 TerminalCanvasView(
                     emulator = activeEmulator,
                     colorScheme = activeScheme,
+                    fontFamily = selectedFontOption.fontFamily,
                     fontSizeSp = activeTab.fontSizeSp ?: prefs.terminalFontSizeSp,
                     cursorStyle = prefs.cursorStyle,
                     cursorBlink = prefs.cursorBlink,
@@ -358,8 +347,8 @@ fun TerminalWorkspaceScreen(
                             modifier = Modifier
                                 .focusProperties { canFocus = false }
                                 .minimumInteractiveComponentSize()
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
                                 .background(pillBg)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
@@ -367,9 +356,9 @@ fun TerminalWorkspaceScreen(
                                     role = Role.Tab,
                                     onClick = { viewModel.sessionManager.selectTerminalTab(tab.id) }
                                 )
-                                .padding(start = 10.dp, end = 2.dp),
+                                .padding(start = 12.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
                             Box(
                                 modifier = Modifier.size(14.dp),
@@ -403,7 +392,7 @@ fun TerminalWorkspaceScreen(
                             Text(
                                 text = tab.title,
                                 style = MaterialTheme.typography.labelLarge,
-                                fontFamily = JetBrainsMonoFamily,
+                                fontFamily = selectedFontOption.fontFamily,
                                 color = pillTextColor,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
@@ -411,11 +400,13 @@ fun TerminalWorkspaceScreen(
                                 modifier = Modifier.widthIn(max = 180.dp)
                             )
 
+                            Spacer(Modifier.width(2.dp))
+
                             Box(
                                 modifier = Modifier
                                     .focusProperties { canFocus = false }
                                     .minimumInteractiveComponentSize()
-                                    .size(32.dp)
+                                    .size(34.dp)
                                     .clip(CircleShape)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
@@ -430,7 +421,7 @@ fun TerminalWorkspaceScreen(
                                     imageVector = Icons.Filled.Close,
                                     contentDescription = "Close ${tab.title}",
                                     tint = pillTextColor.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
@@ -456,9 +447,10 @@ fun TerminalWorkspaceScreen(
                 )
             }
 
-            // Cohesive Termius Extra Keyboard Ribbon
+            // Cohesive Termius Extra Keyboard Ribbon (pure terminal keys — zero overlapping Tools icons)
             ExtraKeyboardBar(
                 colorScheme = activeScheme,
+                fontFamily = selectedFontOption.fontFamily,
                 ctrlLatched = ctrlLatched,
                 altLatched = altLatched,
                 hapticEnabled = prefs.hapticFeedback,
@@ -466,19 +458,6 @@ fun TerminalWorkspaceScreen(
                 onToggleAlt = { altLatched = !altLatched },
                 onSendSequence = { seq ->
                     viewModel.sessionManager.sendToTerminal(activeTab.id, seq)
-                },
-                onOpenSnippets = { showSnippetsSheet = true },
-                onPasteClipboard = {
-                    val clip = clipboard.getText()?.text
-                    if (!clip.isNullOrEmpty()) {
-                        viewModel.sessionManager.sendToTerminal(activeTab.id, clip)
-                    } else {
-                        viewModel.postMessage("Clipboard is empty")
-                    }
-                },
-                onToggleKeyboard = {
-                    focusRequester.requestFocus()
-                    keyboardController?.show()
                 }
             )
         }
@@ -868,78 +847,23 @@ fun TerminalWorkspaceScreen(
     }
 
     if (showThemeSheet && activeTab != null) {
-        ModalBottomSheet(
-            onDismissRequest = { showThemeSheet = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Terminal Appearance",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Font Size: ${prefs.terminalFontSizeSp.toInt()}sp",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Slider(
-                    value = prefs.terminalFontSizeSp,
-                    onValueChange = { viewModel.setFontSize(it) },
-                    valueRange = 8f..24f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary
-                    )
-                )
-
-                Text(
-                    text = "Cursor Shape",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CursorStyle.entries.forEach { style ->
-                        FilterChip(
-                            selected = prefs.cursorStyle == style,
-                            onClick = { viewModel.setCursorStyle(style) },
-                            label = { Text(style.label) }
-                        )
-                    }
-                }
-
-                Text(
-                    text = "Color Scheme (${TerminalThemes.allThemes.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp)
-                ) {
-                    items(TerminalThemes.allThemes, key = { it.id }) { scheme ->
-                        TerminalThemePreviewCard(
-                            scheme = scheme,
-                            selected = activeScheme.id == scheme.id,
-                            onClick = {
-                                viewModel.sessionManager.setTabTheme(activeTab.id, scheme.id)
-                                viewModel.setDefaultTheme(scheme.id)
-                            }
-                        )
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
+        TerminalAppearanceSheet(
+            selectedThemeId = activeScheme.id,
+            selectedFontId = prefs.terminalFontId,
+            fontSizeSp = activeTab.fontSizeSp ?: prefs.terminalFontSizeSp,
+            cursorStyle = prefs.cursorStyle,
+            cursorBlink = prefs.cursorBlink,
+            initialTab = 0,
+            onSelectTheme = { themeId ->
+                viewModel.sessionManager.setTabTheme(activeTab.id, themeId)
+                viewModel.setDefaultTheme(themeId)
+            },
+            onSelectFont = { viewModel.setTerminalFont(it) },
+            onFontSizeChange = { viewModel.setFontSize(it) },
+            onCursorStyleChange = { viewModel.setCursorStyle(it) },
+            onCursorBlinkChange = { viewModel.setCursorBlink(it) },
+            onDismiss = { showThemeSheet = false }
+        )
     }
 
     if (showQuickConnect) {
@@ -987,8 +911,8 @@ private fun SessionBarIconPill(
         modifier = modifier
             .focusProperties { canFocus = false }
             .minimumInteractiveComponentSize()
-            .size(36.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .size(40.dp)
+            .clip(RoundedCornerShape(13.dp))
             .background(containerColor)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -1002,7 +926,7 @@ private fun SessionBarIconPill(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = iconTint,
-            modifier = Modifier.size(19.dp)
+            modifier = Modifier.size(20.dp)
         )
     }
 }

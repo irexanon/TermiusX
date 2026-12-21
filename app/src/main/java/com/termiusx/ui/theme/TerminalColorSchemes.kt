@@ -53,9 +53,9 @@ private fun scheme(
 }
 
 object TerminalThemes {
-    // 1–2: Termius Dark & Light
+    // 1–2: Signature Midnight Dark & Porcelain Light
     val TermiusDark = scheme(
-        id = "termius_dark", name = "Termius Dark",
+        id = "termius_dark", name = "Midnight Dark",
         bg = 0xFF141724, fg = 0xFF2CE574, cursor = 0xFF2CE574,
         black = 0xFF1D2233, red = 0xFFFF5A5F, green = 0xFF2CE574, yellow = 0xFFF7B93E,
         blue = 0xFF3E9BFF, magenta = 0xFFB87FFF, cyan = 0xFF2DD4BF, white = 0xFFD9E4EC,
@@ -63,7 +63,7 @@ object TerminalThemes {
         brightBlue = 0xFF70B6FF, brightMagenta = 0xFFD0A8FF, brightCyan = 0xFF5EEAD4, brightWhite = 0xFFFFFFFF
     )
     val TermiusLight = scheme(
-        id = "termius_light", name = "Termius Light",
+        id = "termius_light", name = "Porcelain Light",
         bg = 0xFFE9EEF3, fg = 0xFF233044, cursor = 0xFF0FA968,
         black = 0xFF1E293B, red = 0xFFDC2626, green = 0xFF0FA968, yellow = 0xFFD97706,
         blue = 0xFF2563EB, magenta = 0xFF9333EA, cyan = 0xFF0891B2, white = 0xFFE2E8F0,
