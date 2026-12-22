@@ -23,7 +23,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +51,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Dns
@@ -59,16 +62,11 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.VpnKey
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -99,7 +97,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -120,6 +123,8 @@ import com.termiusx.data.preferences.AppThemeMode
 import com.termiusx.data.preferences.HardwareKeyAction
 import com.termiusx.data.preferences.ShakeAction
 import com.termiusx.ssh.SshConfigParser
+import com.termiusx.terminal.SessionStatus
+import com.termiusx.terminal.TerminalTabState
 import com.termiusx.ui.MainDestination
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.VaultCategory
@@ -130,8 +135,11 @@ import com.termiusx.ui.security.KeyboardInteractiveDialog
 import com.termiusx.ui.settings.SettingsScreen
 import com.termiusx.ui.sftp.SftpScreen
 import com.termiusx.ui.terminal.TerminalWorkspaceScreen
+import com.termiusx.ui.theme.HostIconStyle
 import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.TermiVaultTheme
+import com.termiusx.ui.theme.TermiVaultThemeExtras
+import com.termiusx.ui.theme.TerminalThemes
 import com.termiusx.ui.vaults.VaultsScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -301,30 +309,52 @@ private fun TermiVaultAppRoot(
     val kbiPrompt by viewModel.sessionManager.keyboardInteractivePrompt.collectAsStateWithLifecycle()
 
     val appName = stringResource(R.string.app_name)
-    var currentDestinationName by rememberSaveable { mutableStateOf(MainDestination.VAULTS.name) }
-    var isTerminalFullscreen by rememberSaveable { mutableStateOf(false) }
-    val currentDestination = remember(currentDestinationName) {
-        runCatching { MainDestination.valueOf(currentDestinationName) }.getOrDefault(MainDestination.VAULTS)
-    }
-    fun navigateTo(dest: MainDestination) { currentDestinationName = dest.name }
-    fun openTerminalFullscreen() {
-        isTerminalFullscreen = true
-        navigateTo(MainDestination.TERMINAL)
-    }
-    val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var currentDestinationName by rememberSaveable { mutableStateOf(MainDestination.HOSTS.name) }
+    var isTerminalFullscreen by rememberSaveable { mutableStateOf(false) }
+    var isSftpOverlayOpen by rememberSaveable { mutableStateOf(false) }
+    val currentDestination = remember(currentDestinationName) {
+        runCatching { MainDestination.valueOf(currentDestinationName) }.getOrDefault(MainDestination.HOSTS)
+    }
+
+    fun navigateTo(dest: MainDestination) {
+        isSftpOverlayOpen = false
+        currentDestinationName = dest.name
+    }
+
+    fun openTerminalFullscreen() {
+        isSftpOverlayOpen = false
+        isTerminalFullscreen = true
+        currentDestinationName = MainDestination.CONNECTIONS.name
+    }
+
+    fun openSftpOverlay() {
+        isTerminalFullscreen = false
+        isSftpOverlayOpen = true
+    }
+
+    val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+
     LaunchedEffect(terminalTabs.isEmpty()) {
         if (terminalTabs.isEmpty()) {
             isTerminalFullscreen = false
         }
     }
-    val isActiveTerminalScreen = currentDestination == MainDestination.TERMINAL && isTerminalFullscreen && terminalTabs.isNotEmpty()
-    val activeTermTab = terminalTabs.firstOrNull { it.id == activeTerminalTabId } ?: terminalTabs.lastOrNull()
-    val activeTermScheme = com.termiusx.ui.theme.TerminalThemes.byId(activeTermTab?.themeId ?: prefs.defaultThemeId)
 
-    // Process deep links (ssh://, telnet://), launcher shortcuts, and Share-to-SFTP intents
+    val isActiveTerminalScreen = currentDestination == MainDestination.CONNECTIONS &&
+        isTerminalFullscreen &&
+        !isSftpOverlayOpen &&
+        terminalTabs.isNotEmpty()
+    val activeTermTab = terminalTabs.firstOrNull { it.id == activeTerminalTabId } ?: terminalTabs.lastOrNull()
+    val activeTermScheme = TerminalThemes.byId(activeTermTab?.themeId ?: prefs.defaultThemeId)
+    val activeHostIconStyle = remember(activeTermTab?.hostId, hosts) {
+        val h = hosts.firstOrNull { it.id == activeTermTab?.hostId }
+        HostIconStyle.fromId(h?.osIcon)
+    }
+
+    // Deep links, launcher shortcuts & Share-to-SFTP
     LaunchedEffect(incomingIntent) {
         val intent = incomingIntent ?: return@LaunchedEffect
         when (intent.action) {
@@ -333,8 +363,7 @@ private fun TermiVaultAppRoot(
                     SshConfigParser.parseDeepLinkUri(uri)?.let { parsed ->
                         val spec = "${parsed.username}@${parsed.address}:${parsed.port}"
                         viewModel.setPendingQuickConnect(spec)
-                        viewModel.selectCategory(VaultCategory.HOSTS)
-                        navigateTo(MainDestination.VAULTS)
+                        navigateTo(MainDestination.CONNECTIONS)
                     }
                 }
             }
@@ -350,9 +379,8 @@ private fun TermiVaultAppRoot(
                 }
             }
             "com.termiusx.ACTION_QUICK_CONNECT" -> {
-                viewModel.selectCategory(VaultCategory.HOSTS)
                 viewModel.setPendingQuickConnect("")
-                navigateTo(MainDestination.VAULTS)
+                navigateTo(MainDestination.CONNECTIONS)
             }
             "com.termiusx.ACTION_LOCAL_SHELL" -> {
                 viewModel.sessionManager.openLocalShell(prefs.defaultThemeId, prefs.autoRecordLogs)
@@ -378,7 +406,6 @@ private fun TermiVaultAppRoot(
         viewModel.evaluateInitialLock(prefs.biometricLockEnabled, prefs.appPinHash.isNotBlank(), deviceSupportsAuth)
     }
 
-    // FLAG_SECURE with timed temporary screenshot allow window
     LaunchedEffect(prefs.screenPrivacyEnabled, prefs.screenshotAllowUntilMs) {
         if (!prefs.screenPrivacyEnabled) {
             onScreenPrivacyChanged(false)
@@ -428,7 +455,7 @@ private fun TermiVaultAppRoot(
     }
 
     // Hardware Volume Key remapping while on active terminal
-    DisposableEffect(isActiveTerminalScreen, activeTermTab?.id, prefs.volumeUpAction, prefs.volumeDownAction, prefs.terminalFontSizeSp) {
+    DisposableEffect(isActiveTerminalScreen, activeTermTab?.id, terminalTabs.size, prefs.volumeUpAction, prefs.volumeDownAction, prefs.terminalFontSizeSp) {
         if (!isActiveTerminalScreen || (prefs.volumeUpAction == HardwareKeyAction.NONE && prefs.volumeDownAction == HardwareKeyAction.NONE)) {
             onRegisterVolumeHandler(null)
         } else {
@@ -444,14 +471,32 @@ private fun TermiVaultAppRoot(
                     HardwareKeyAction.FONT_DOWN -> { viewModel.setFontSize((prefs.terminalFontSizeSp - 1f).coerceAtLeast(8f)); true }
                     HardwareKeyAction.PAGE_UP -> { viewModel.sessionManager.sendToTerminal(tabId, "\u001B[5~"); true }
                     HardwareKeyAction.PAGE_DOWN -> { viewModel.sessionManager.sendToTerminal(tabId, "\u001B[6~"); true }
+                    HardwareKeyAction.CLOSE -> { viewModel.sessionManager.closeTerminalTab(tabId); true }
+                    HardwareKeyAction.HIDE -> { isTerminalFullscreen = false; true }
+                    HardwareKeyAction.NEXT_TAB -> {
+                        if (terminalTabs.size > 1) {
+                            val idx = terminalTabs.indexOfFirst { it.id == tabId }.coerceAtLeast(0)
+                            val next = terminalTabs[(idx + 1) % terminalTabs.size]
+                            viewModel.sessionManager.selectTerminalTab(next.id)
+                        }
+                        true
+                    }
+                    HardwareKeyAction.PREV_TAB -> {
+                        if (terminalTabs.size > 1) {
+                            val idx = terminalTabs.indexOfFirst { it.id == tabId }.coerceAtLeast(0)
+                            val prev = terminalTabs[(idx - 1 + terminalTabs.size) % terminalTabs.size]
+                            viewModel.sessionManager.selectTerminalTab(prev.id)
+                        }
+                        true
+                    }
                 }
             }
         }
         onDispose { onRegisterVolumeHandler(null) }
     }
 
-    // Optional Shake Gesture detector while on active terminal
-    DisposableEffect(isActiveTerminalScreen, activeTermTab?.id, prefs.shakeAction) {
+    // Shake Gesture detector while on active terminal
+    DisposableEffect(isActiveTerminalScreen, activeTermTab?.id, terminalTabs.size, prefs.shakeAction, prefs.terminalFontSizeSp) {
         if (!isActiveTerminalScreen || prefs.shakeAction == ShakeAction.NONE) {
             onDispose { }
         } else {
@@ -472,6 +517,24 @@ private fun TermiVaultAppRoot(
                             ShakeAction.CLEAR -> viewModel.sessionManager.sendToTerminal(tabId, "\u000C")
                             ShakeAction.TOGGLE_BROADCAST -> viewModel.sessionManager.toggleBroadcastModeForAll()
                             ShakeAction.HIDE_KEYBOARD -> viewModel.postMessage("Shake detected")
+                            ShakeAction.FONT_UP -> viewModel.setFontSize((prefs.terminalFontSizeSp + 1f).coerceAtMost(24f))
+                            ShakeAction.FONT_DOWN -> viewModel.setFontSize((prefs.terminalFontSizeSp - 1f).coerceAtLeast(8f))
+                            ShakeAction.CLOSE -> viewModel.sessionManager.closeTerminalTab(tabId)
+                            ShakeAction.HIDE -> isTerminalFullscreen = false
+                            ShakeAction.PAGE_UP -> viewModel.sessionManager.sendToTerminal(tabId, "\u001B[5~")
+                            ShakeAction.PAGE_DOWN -> viewModel.sessionManager.sendToTerminal(tabId, "\u001B[6~")
+                            ShakeAction.NEXT_TAB -> {
+                                if (terminalTabs.size > 1) {
+                                    val idx = terminalTabs.indexOfFirst { it.id == tabId }.coerceAtLeast(0)
+                                    viewModel.sessionManager.selectTerminalTab(terminalTabs[(idx + 1) % terminalTabs.size].id)
+                                }
+                            }
+                            ShakeAction.PREV_TAB -> {
+                                if (terminalTabs.size > 1) {
+                                    val idx = terminalTabs.indexOfFirst { it.id == tabId }.coerceAtLeast(0)
+                                    viewModel.sessionManager.selectTerminalTab(terminalTabs[(idx - 1 + terminalTabs.size) % terminalTabs.size].id)
+                                }
+                            }
                             ShakeAction.NONE -> Unit
                         }
                     }
@@ -530,10 +593,12 @@ private fun TermiVaultAppRoot(
 
     if (drawerState.isOpen) {
         BackHandler { scope.launch { drawerState.close() } }
+    } else if (isSftpOverlayOpen) {
+        BackHandler { isSftpOverlayOpen = false }
     } else if (isActiveTerminalScreen) {
         BackHandler { isTerminalFullscreen = false }
-    } else if (currentDestination != MainDestination.VAULTS) {
-        BackHandler { navigateTo(MainDestination.VAULTS) }
+    } else if (currentDestination != MainDestination.HOSTS) {
+        BackHandler { navigateTo(MainDestination.HOSTS) }
     }
 
     val drawerItemColors = NavigationDrawerItemDefaults.colors(
@@ -551,10 +616,15 @@ private fun TermiVaultAppRoot(
             .background(MaterialTheme.colorScheme.background)
     ) {
         val isExpanded = maxWidth >= 600.dp
+        val chromeInsets = if (isActiveTerminalScreen) {
+            WindowInsets(0)
+        } else {
+            WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        }
 
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = currentDestination == MainDestination.VAULTS || drawerState.isOpen,
+            gesturesEnabled = !isActiveTerminalScreen && (currentDestination == MainDestination.HOSTS || isSftpOverlayOpen || drawerState.isOpen),
             drawerContent = {
                 ModalDrawerSheet(
                     drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -610,58 +680,58 @@ private fun TermiVaultAppRoot(
 
                         DrawerSectionLabel("WORKSPACE")
 
-                        val primaryItems = listOf(
-                            Triple(VaultCategory.HOSTS, Icons.Filled.Dns, hosts.size),
+                        // Hosts
+                        run {
+                            val selected = !isSftpOverlayOpen && currentDestination == MainDestination.HOSTS && selectedCategory == VaultCategory.HOSTS
+                            DrawerMenuEntry(
+                                label = VaultCategory.HOSTS.label,
+                                icon = Icons.Filled.Dns,
+                                count = hosts.size,
+                                selected = selected,
+                                colors = drawerItemColors,
+                                testTag = "drawer_hosts",
+                                onClick = {
+                                    viewModel.selectCategory(VaultCategory.HOSTS)
+                                    navigateTo(MainDestination.HOSTS)
+                                    scope.launch { drawerState.close() }
+                                }
+                            )
+                        }
+
+                        // SFTP directly in side drawer
+                        DrawerMenuEntry(
+                            label = "SFTP",
+                            icon = Icons.Filled.FolderOpen,
+                            count = sftpTabs.size,
+                            selected = isSftpOverlayOpen,
+                            colors = drawerItemColors,
+                            testTag = "drawer_sftp",
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                openSftpOverlay()
+                            }
+                        )
+
+                        val secondaryWorkspaceItems = listOf(
                             Triple(VaultCategory.KEYCHAIN, Icons.Filled.VpnKey, keychain.size),
                             Triple(VaultCategory.PORT_FORWARDING, Icons.Filled.Router, portForwards.size),
                             Triple(VaultCategory.SNIPPETS, Icons.Filled.Code, snippets.size)
                         )
 
-                        primaryItems.forEach { (category, icon, count) ->
-                            val selected = currentDestination == MainDestination.VAULTS && selectedCategory == category
-                            NavigationDrawerItem(
+                        secondaryWorkspaceItems.forEach { (category, icon, count) ->
+                            val selected = !isSftpOverlayOpen && currentDestination == MainDestination.HOSTS && selectedCategory == category
+                            DrawerMenuEntry(
+                                label = category.label,
+                                icon = icon,
+                                count = count,
                                 selected = selected,
+                                colors = drawerItemColors,
+                                testTag = "drawer_${category.name.lowercase()}",
                                 onClick = {
                                     viewModel.selectCategory(category)
-                                    navigateTo(MainDestination.VAULTS)
+                                    navigateTo(MainDestination.HOSTS)
                                     scope.launch { drawerState.close() }
-                                },
-                                icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                                label = {
-                                    Text(
-                                        text = category.label,
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                },
-                                badge = {
-                                    if (count > 0) {
-                                        Surface(
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceContainerHigh
-                                            },
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Text(
-                                                text = "$count",
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                },
-                                colors = drawerItemColors,
-                                shape = MaterialTheme.shapes.medium,
-                                modifier = Modifier
-                                    .padding(horizontal = 12.dp, vertical = 2.dp)
-                                    .testTag("drawer_${category.name.lowercase()}")
+                                }
                             )
                         }
 
@@ -678,50 +748,19 @@ private fun TermiVaultAppRoot(
                         )
 
                         advancedItems.forEach { (category, icon, count) ->
-                            val selected = currentDestination == MainDestination.VAULTS && selectedCategory == category
-                            NavigationDrawerItem(
+                            val selected = !isSftpOverlayOpen && currentDestination == MainDestination.HOSTS && selectedCategory == category
+                            DrawerMenuEntry(
+                                label = category.label,
+                                icon = icon,
+                                count = count,
                                 selected = selected,
+                                colors = drawerItemColors,
+                                testTag = "drawer_${category.name.lowercase()}",
                                 onClick = {
                                     viewModel.selectCategory(category)
-                                    navigateTo(MainDestination.VAULTS)
+                                    navigateTo(MainDestination.HOSTS)
                                     scope.launch { drawerState.close() }
-                                },
-                                icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                                label = {
-                                    Text(
-                                        text = category.label,
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                },
-                                badge = {
-                                    if (count > 0) {
-                                        Surface(
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceContainerHigh
-                                            },
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Text(
-                                                text = "$count",
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                },
-                                colors = drawerItemColors,
-                                shape = MaterialTheme.shapes.medium,
-                                modifier = Modifier
-                                    .padding(horizontal = 12.dp, vertical = 2.dp)
-                                    .testTag("drawer_${category.name.lowercase()}")
+                                }
                             )
                         }
 
@@ -761,11 +800,6 @@ private fun TermiVaultAppRoot(
                 }
             }
         ) {
-            val chromeInsets = if (isActiveTerminalScreen) {
-                WindowInsets(0)
-            } else {
-                WindowInsets.systemBars.union(WindowInsets.displayCutout)
-            }
             if (isExpanded) {
                 Scaffold(
                     containerColor = if (isActiveTerminalScreen) activeTermScheme.background else MaterialTheme.colorScheme.background,
@@ -783,37 +817,50 @@ private fun TermiVaultAppRoot(
                             .padding(innerPadding)
                             .consumeWindowInsets(innerPadding)
                     ) {
-                        NavigationRail(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = if (isActiveTerminalScreen) {
-                                Modifier
-                                    .fillMaxHeight()
-                                    .systemBarsPadding()
-                            } else {
-                                Modifier.fillMaxHeight()
-                            }
-                        ) {
-                            MainDestination.entries.forEach { dest ->
-                                val selected = currentDestination == dest
-                                NavigationRailItem(
-                                    selected = selected,
-                                    onClick = {
-                                        if (dest == MainDestination.TERMINAL) {
-                                            isTerminalFullscreen = false
-                                        }
-                                        navigateTo(dest)
-                                    },
-                                    icon = { DestinationIcon(dest, selected, terminalTabs.size, sftpTabs.size) },
-                                    label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
-                                    colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    modifier = Modifier.testTag("nav_${dest.route}")
-                                )
+                        if (!isSftpOverlayOpen) {
+                            NavigationRail(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = if (isActiveTerminalScreen) {
+                                    Modifier
+                                        .fillMaxHeight()
+                                        .systemBarsPadding()
+                                } else {
+                                    Modifier.fillMaxHeight()
+                                }
+                            ) {
+                                MainDestination.entries.forEach { dest ->
+                                    val selected = currentDestination == dest
+                                    NavigationRailItem(
+                                        selected = selected,
+                                        onClick = {
+                                            if (dest == MainDestination.HOSTS) {
+                                                if (currentDestination == MainDestination.HOSTS && selectedCategory != VaultCategory.HOSTS) {
+                                                    viewModel.selectCategory(VaultCategory.HOSTS)
+                                                }
+                                            } else if (dest == MainDestination.CONNECTIONS) {
+                                                isTerminalFullscreen = false
+                                            }
+                                            navigateTo(dest)
+                                        },
+                                        icon = {
+                                            DestinationIcon(
+                                                dest = dest,
+                                                selected = selected,
+                                                activeTab = activeTermTab,
+                                                activeHostIconStyle = activeHostIconStyle
+                                            )
+                                        },
+                                        label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
+                                        colors = NavigationRailItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        modifier = Modifier.testTag("nav_${dest.route}")
+                                    )
+                                }
                             }
                         }
                         Box(
@@ -821,14 +868,16 @@ private fun TermiVaultAppRoot(
                                 .weight(1f)
                                 .fillMaxHeight()
                         ) {
-                            DestinationContent(
+                            MainBodyContent(
+                                isSftpOverlayOpen = isSftpOverlayOpen,
                                 destination = currentDestination,
                                 viewModel = viewModel,
                                 isExpandedScreen = true,
                                 deviceSupportsAuth = deviceSupportsAuth,
                                 isTerminalFullscreen = isTerminalFullscreen,
                                 onOpenDrawer = { scope.launch { drawerState.open() } },
-                                onNavigate = { navigateTo(it) },
+                                onCloseSftp = { isSftpOverlayOpen = false },
+                                onOpenSftp = { openSftpOverlay() },
                                 onOpenTerminalFullscreen = { openTerminalFullscreen() },
                                 onExitTerminalFullscreen = { isTerminalFullscreen = false }
                             )
@@ -846,7 +895,7 @@ private fun TermiVaultAppRoot(
                         )
                     },
                     bottomBar = {
-                        if (!isActiveTerminalScreen) {
+                        if (!isActiveTerminalScreen && !isSftpOverlayOpen) {
                             Column {
                                 HorizontalDivider(
                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -862,22 +911,34 @@ private fun TermiVaultAppRoot(
                                         NavigationBarItem(
                                             selected = selected,
                                             onClick = {
-                                                if (dest == MainDestination.TERMINAL) {
+                                                if (dest == MainDestination.HOSTS) {
+                                                    if (currentDestination == MainDestination.HOSTS && selectedCategory != VaultCategory.HOSTS) {
+                                                        viewModel.selectCategory(VaultCategory.HOSTS)
+                                                    }
+                                                } else if (dest == MainDestination.CONNECTIONS) {
                                                     isTerminalFullscreen = false
                                                 }
                                                 navigateTo(dest)
                                             },
-                                            icon = { DestinationIcon(dest, selected, terminalTabs.size, sftpTabs.size) },
+                                            icon = {
+                                                DestinationIcon(
+                                                    dest = dest,
+                                                    selected = selected,
+                                                    activeTab = activeTermTab,
+                                                    activeHostIconStyle = activeHostIconStyle
+                                                )
+                                            },
                                             label = {
                                                 Text(
                                                     text = dest.label,
                                                     style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 12.sp,
                                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                                     maxLines = 1
                                                 )
                                             },
                                             colors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                selectedIconColor = MaterialTheme.colorScheme.onSurface,
                                                 selectedTextColor = MaterialTheme.colorScheme.onSurface,
                                                 indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -897,14 +958,16 @@ private fun TermiVaultAppRoot(
                             .padding(innerPadding)
                             .consumeWindowInsets(innerPadding)
                     ) {
-                        DestinationContent(
+                        MainBodyContent(
+                            isSftpOverlayOpen = isSftpOverlayOpen,
                             destination = currentDestination,
                             viewModel = viewModel,
                             isExpandedScreen = false,
                             deviceSupportsAuth = deviceSupportsAuth,
                             isTerminalFullscreen = isTerminalFullscreen,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onNavigate = { navigateTo(it) },
+                            onCloseSftp = { isSftpOverlayOpen = false },
+                            onOpenSftp = { openSftpOverlay() },
                             onOpenTerminalFullscreen = { openTerminalFullscreen() },
                             onExitTerminalFullscreen = { isTerminalFullscreen = false }
                         )
@@ -921,8 +984,8 @@ private fun TermiVaultAppRoot(
             AlertDialog(
                 onDismissRequest = { viewModel.setPendingShareUri(null) },
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(28.dp),
-                title = { Text("Upload Shared File via SFTP", style = MaterialTheme.typography.headlineSmall) },
+                shape = RoundedCornerShape(24.dp),
+                title = { Text("Upload Shared File via SFTP", style = MaterialTheme.typography.titleLarge) },
                 text = {
                     Column(
                         modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -935,7 +998,7 @@ private fun TermiVaultAppRoot(
                                     onClick = {
                                         viewModel.sessionManager.enqueueSftpUpload(tab.id, uri)
                                         viewModel.setPendingShareUri(null)
-                                        navigateTo(MainDestination.SFTP)
+                                        openSftpOverlay()
                                         viewModel.postMessage("Uploading to ${tab.hostLabel}:${tab.currentPath}")
                                     },
                                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -956,7 +1019,7 @@ private fun TermiVaultAppRoot(
                                     onClick = {
                                         val tabId = viewModel.openSftpForHost(host)
                                         viewModel.setPendingShareUri(null)
-                                        navigateTo(MainDestination.SFTP)
+                                        openSftpOverlay()
                                         scope.launch {
                                             delay(1500)
                                             viewModel.sessionManager.enqueueSftpUpload(tabId, uri)
@@ -1024,35 +1087,120 @@ private fun DrawerSectionLabel(text: String) {
 }
 
 @Composable
-private fun DestinationContent(
+private fun DrawerMenuEntry(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    count: Int,
+    selected: Boolean,
+    colors: androidx.compose.material3.NavigationDrawerItemColors,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    NavigationDrawerItem(
+        selected = selected,
+        onClick = onClick,
+        icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp)) },
+        label = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge
+            )
+        },
+        badge = {
+            if (count > 0) {
+                Surface(
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "$count",
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        },
+        colors = colors,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .testTag(testTag)
+    )
+}
+
+@Composable
+private fun MainBodyContent(
+    isSftpOverlayOpen: Boolean,
     destination: MainDestination,
     viewModel: TermiVaultViewModel,
     isExpandedScreen: Boolean,
     deviceSupportsAuth: Boolean,
     isTerminalFullscreen: Boolean,
     onOpenDrawer: () -> Unit,
-    onNavigate: (MainDestination) -> Unit,
+    onCloseSftp: () -> Unit,
+    onOpenSftp: () -> Unit,
     onOpenTerminalFullscreen: () -> Unit,
     onExitTerminalFullscreen: () -> Unit
 ) {
+    if (isSftpOverlayOpen) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onCloseSftp,
+                    modifier = Modifier.testTag("btn_sftp_back")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+                Text(
+                    text = "Back",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                SftpScreen(
+                    viewModel = viewModel,
+                    onOpenTerminalWorkspace = onOpenTerminalFullscreen
+                )
+            }
+        }
+        return
+    }
+
     when (destination) {
-        MainDestination.VAULTS -> VaultsScreen(
+        MainDestination.HOSTS -> VaultsScreen(
             viewModel = viewModel,
             isExpandedScreen = isExpandedScreen,
             onOpenDrawer = onOpenDrawer,
             onOpenTerminalWorkspace = onOpenTerminalFullscreen,
-            onOpenSftpWorkspace = { onNavigate(MainDestination.SFTP) }
+            onOpenSftpWorkspace = onOpenSftp
         )
-        MainDestination.TERMINAL -> TerminalWorkspaceScreen(
+        MainDestination.CONNECTIONS -> TerminalWorkspaceScreen(
             viewModel = viewModel,
             isFullscreen = isTerminalFullscreen,
             onEnterFullscreen = onOpenTerminalFullscreen,
             onExitFullscreen = onExitTerminalFullscreen,
-            onOpenSftpWorkspace = { onNavigate(MainDestination.SFTP) }
-        )
-        MainDestination.SFTP -> SftpScreen(
-            viewModel = viewModel,
-            onOpenTerminalWorkspace = onOpenTerminalFullscreen
+            onOpenSftpWorkspace = onOpenSftp
         )
         MainDestination.SETTINGS -> SettingsScreen(
             viewModel = viewModel,
@@ -1065,34 +1213,118 @@ private fun DestinationContent(
 private fun DestinationIcon(
     dest: MainDestination,
     selected: Boolean,
-    terminalCount: Int,
-    sftpCount: Int
+    activeTab: TerminalTabState?,
+    activeHostIconStyle: HostIconStyle
 ) {
-    val icon = when (dest) {
-        MainDestination.VAULTS -> if (selected) Icons.Filled.Dns else Icons.Outlined.Dns
-        MainDestination.TERMINAL -> if (selected) Icons.Filled.Terminal else Icons.Outlined.Terminal
-        MainDestination.SFTP -> if (selected) Icons.Filled.FolderOpen else Icons.Outlined.FolderOpen
-        MainDestination.SETTINGS -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
-    }
-    val count = when (dest) {
-        MainDestination.TERMINAL -> terminalCount
-        MainDestination.SFTP -> sftpCount
-        else -> 0
-    }
-    if (count > 0) {
-        BadgedBox(
-            badge = {
-                Badge(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
+    val extras = TermiVaultThemeExtras
+    when (dest) {
+        MainDestination.HOSTS -> {
+            Icon(
+                imageVector = Icons.Filled.Dns,
+                contentDescription = dest.label,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        MainDestination.CONNECTIONS -> {
+            if (activeTab != null) {
+                val borderColor = when (activeTab.status) {
+                    SessionStatus.CONNECTED -> extras.statusConnected
+                    SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
+                    SessionStatus.ERROR -> MaterialTheme.colorScheme.error
+                    SessionStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                        .border(1.4.dp, borderColor, RoundedCornerShape(6.dp)),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("$count", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Icon(
+                        imageVector = activeHostIconStyle.icon,
+                        contentDescription = dest.label,
+                        tint = borderColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            } else {
+                val stroke = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .border(1.6.dp, stroke.copy(alpha = 0.85f), RoundedCornerShape(6.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Terminal,
+                        contentDescription = dest.label,
+                        tint = stroke,
+                        modifier = Modifier.size(13.dp)
+                    )
                 }
             }
-        ) {
-            Icon(icon, contentDescription = dest.label)
         }
-    } else {
-        Icon(icon, contentDescription = dest.label)
+        MainDestination.SETTINGS -> {
+            Icon(
+                imageVector = Icons.Filled.Settings,
+                contentDescription = dest.label,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Clean safe/vault door glyph matching the signature Vaults icon.
+ */
+@Composable
+fun VaultSafeIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val boxTop = h * 0.14f
+        val boxHeight = h * 0.68f
+        // Rounded safe body
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.08f, boxTop),
+            size = Size(w * 0.84f, boxHeight),
+            cornerRadius = CornerRadius(w * 0.18f, w * 0.18f)
+        )
+        // Little safe feet
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.22f, boxTop + boxHeight),
+            end = Offset(w * 0.22f, h * 0.90f),
+            strokeWidth = w * 0.11f,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.78f, boxTop + boxHeight),
+            end = Offset(w * 0.78f, h * 0.90f),
+            strokeWidth = w * 0.11f,
+            cap = StrokeCap.Round
+        )
+        // Cutout vertical latch + combination dial in dark navy
+        val cutout = Color(0xFF1B1F32)
+        drawLine(
+            color = cutout,
+            start = Offset(w * 0.30f, boxTop + boxHeight * 0.28f),
+            end = Offset(w * 0.30f, boxTop + boxHeight * 0.72f),
+            strokeWidth = w * 0.09f,
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = cutout,
+            radius = w * 0.17f,
+            center = Offset(w * 0.60f, boxTop + boxHeight * 0.50f),
+            style = Stroke(width = w * 0.09f)
+        )
     }
 }

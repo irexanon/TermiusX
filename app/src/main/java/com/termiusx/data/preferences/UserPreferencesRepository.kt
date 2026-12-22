@@ -30,17 +30,29 @@ enum class AppThemeMode(val label: String) {
 
 enum class HardwareKeyAction(val label: String) {
     NONE("Disabled"),
+    FONT_UP("Increase font size"),
+    FONT_DOWN("Decrease font size"),
+    CLOSE("Close"),
+    HIDE("Hide"),
+    PAGE_UP("Terminal Scroll Up"),
+    PAGE_DOWN("Terminal Scroll Down"),
+    NEXT_TAB("Next Terminal Tab"),
+    PREV_TAB("Previous Terminal Tab"),
     CTRL("Latch Ctrl"),
     ESC("Send Esc"),
-    TAB("Send Tab"),
-    FONT_UP("Increase Font Size"),
-    FONT_DOWN("Decrease Font Size"),
-    PAGE_UP("Scroll Page Up"),
-    PAGE_DOWN("Scroll Page Down")
+    TAB("Send Tab")
 }
 
 enum class ShakeAction(val label: String) {
     NONE("Disabled"),
+    FONT_UP("Increase font size"),
+    FONT_DOWN("Decrease font size"),
+    CLOSE("Close"),
+    HIDE("Hide"),
+    PAGE_UP("Terminal Scroll Up"),
+    PAGE_DOWN("Terminal Scroll Down"),
+    NEXT_TAB("Next Terminal Tab"),
+    PREV_TAB("Previous Terminal Tab"),
     CLEAR("Clear Terminal"),
     HIDE_KEYBOARD("Toggle Keyboard"),
     TOGGLE_BROADCAST("Toggle Broadcast Mode")
@@ -76,12 +88,18 @@ data class UserPreferences(
     val doubleTapTabEnabled: Boolean = false,
     val pinchZoomEnabled: Boolean = true,
     val gestureTrackpadEnabled: Boolean = true,
-    val hostsGridView: Boolean = true,
+    val hostsGridView: Boolean = false,
     val hostSortMode: HostSortMode = HostSortMode.RECENT,
     val volumeUpAction: HardwareKeyAction = HardwareKeyAction.NONE,
     val volumeDownAction: HardwareKeyAction = HardwareKeyAction.NONE,
     val shakeAction: ShakeAction = ShakeAction.NONE,
     val customExtraKeys: String = "",
+    val keyboardGroupsOrder: String = "common_nav,modifiers,symbols,fn_keys",
+    val terminalType: String = "xterm-256color",
+    val hotkeysMode: String = "Use Ctrl",
+    val cursorSpeed: String = "Normal",
+    val keepAliveIntervalSec: Int = 60,
+    val keepAliveMaxCount: Int = 1,
     val defaultCompression: Boolean = false,
     val autoReconnectOnNetworkChange: Boolean = true
 )
@@ -116,6 +134,12 @@ class UserPreferencesRepository(private val context: Context) {
         val VOL_DOWN_ACTION = stringPreferencesKey("volume_down_action")
         val SHAKE_ACTION = stringPreferencesKey("shake_action")
         val CUSTOM_EXTRA_KEYS = stringPreferencesKey("custom_extra_keys")
+        val KEYBOARD_GROUPS_ORDER = stringPreferencesKey("keyboard_groups_order")
+        val TERMINAL_TYPE = stringPreferencesKey("terminal_type")
+        val HOTKEYS_MODE = stringPreferencesKey("hotkeys_mode")
+        val CURSOR_SPEED = stringPreferencesKey("cursor_speed")
+        val KEEP_ALIVE_INTERVAL = intPreferencesKey("keep_alive_interval_sec")
+        val KEEP_ALIVE_MAX_COUNT = intPreferencesKey("keep_alive_max_count")
         val DEFAULT_COMPRESSION = booleanPreferencesKey("default_compression")
         val AUTO_RECONNECT_NET = booleanPreferencesKey("auto_reconnect_network")
     }
@@ -148,7 +172,7 @@ class UserPreferencesRepository(private val context: Context) {
             doubleTapTabEnabled = prefs[Keys.DOUBLE_TAP_TAB] ?: false,
             pinchZoomEnabled = prefs[Keys.PINCH_ZOOM] ?: true,
             gestureTrackpadEnabled = prefs[Keys.GESTURE_TRACKPAD] ?: true,
-            hostsGridView = prefs[Keys.HOSTS_GRID_VIEW] ?: true,
+            hostsGridView = prefs[Keys.HOSTS_GRID_VIEW] ?: false,
             hostSortMode = prefs[Keys.HOST_SORT_MODE]?.let {
                 runCatching { HostSortMode.valueOf(it) }.getOrNull()
             } ?: HostSortMode.RECENT,
@@ -162,6 +186,12 @@ class UserPreferencesRepository(private val context: Context) {
                 runCatching { ShakeAction.valueOf(it) }.getOrNull()
             } ?: ShakeAction.NONE,
             customExtraKeys = prefs[Keys.CUSTOM_EXTRA_KEYS] ?: "",
+            keyboardGroupsOrder = prefs[Keys.KEYBOARD_GROUPS_ORDER] ?: "common_nav,modifiers,symbols,fn_keys",
+            terminalType = prefs[Keys.TERMINAL_TYPE] ?: "xterm-256color",
+            hotkeysMode = prefs[Keys.HOTKEYS_MODE] ?: "Use Ctrl",
+            cursorSpeed = prefs[Keys.CURSOR_SPEED] ?: "Normal",
+            keepAliveIntervalSec = prefs[Keys.KEEP_ALIVE_INTERVAL] ?: 60,
+            keepAliveMaxCount = prefs[Keys.KEEP_ALIVE_MAX_COUNT] ?: 1,
             defaultCompression = prefs[Keys.DEFAULT_COMPRESSION] ?: false,
             autoReconnectOnNetworkChange = prefs[Keys.AUTO_RECONNECT_NET] ?: true
         )
@@ -181,7 +211,7 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun updateAudibleBell(enabled: Boolean) = context.dataStore.edit { it[Keys.BELL] = enabled }
     suspend fun updateBellVibration(enabled: Boolean) = context.dataStore.edit { it[Keys.BELL_VIBRATION] = enabled }
     suspend fun updateKeepScreenOn(enabled: Boolean) = context.dataStore.edit { it[Keys.KEEP_SCREEN_ON] = enabled }
-    suspend fun updateScrollbackLines(lines: Int) = context.dataStore.edit { it[Keys.SCROLLBACK_LINES] = lines.coerceIn(1000, 25000) }
+    suspend fun updateScrollbackLines(lines: Int) = context.dataStore.edit { it[Keys.SCROLLBACK_LINES] = lines.coerceIn(500, 25000) }
     suspend fun updateBiometricLock(enabled: Boolean) = context.dataStore.edit { it[Keys.BIOMETRIC] = enabled }
     suspend fun updateAppPinHash(hash: String) = context.dataStore.edit { it[Keys.APP_PIN_HASH] = hash }
     suspend fun updateAutoLockSeconds(seconds: Int) = context.dataStore.edit { it[Keys.AUTO_LOCK_SEC] = seconds }
@@ -202,6 +232,12 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun updateVolumeDownAction(action: HardwareKeyAction) = context.dataStore.edit { it[Keys.VOL_DOWN_ACTION] = action.name }
     suspend fun updateShakeAction(action: ShakeAction) = context.dataStore.edit { it[Keys.SHAKE_ACTION] = action.name }
     suspend fun updateCustomExtraKeys(raw: String) = context.dataStore.edit { it[Keys.CUSTOM_EXTRA_KEYS] = raw }
+    suspend fun updateKeyboardGroupsOrder(order: String) = context.dataStore.edit { it[Keys.KEYBOARD_GROUPS_ORDER] = order }
+    suspend fun updateTerminalType(type: String) = context.dataStore.edit { it[Keys.TERMINAL_TYPE] = type }
+    suspend fun updateHotkeysMode(mode: String) = context.dataStore.edit { it[Keys.HOTKEYS_MODE] = mode }
+    suspend fun updateCursorSpeed(speed: String) = context.dataStore.edit { it[Keys.CURSOR_SPEED] = speed }
+    suspend fun updateKeepAliveIntervalSec(sec: Int) = context.dataStore.edit { it[Keys.KEEP_ALIVE_INTERVAL] = sec.coerceIn(0, 3600) }
+    suspend fun updateKeepAliveMaxCount(count: Int) = context.dataStore.edit { it[Keys.KEEP_ALIVE_MAX_COUNT] = count.coerceIn(1, 20) }
     suspend fun updateDefaultCompression(enabled: Boolean) = context.dataStore.edit { it[Keys.DEFAULT_COMPRESSION] = enabled }
     suspend fun updateAutoReconnectOnNetworkChange(enabled: Boolean) = context.dataStore.edit { it[Keys.AUTO_RECONNECT_NET] = enabled }
 

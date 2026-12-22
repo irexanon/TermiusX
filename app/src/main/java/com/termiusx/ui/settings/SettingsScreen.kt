@@ -124,7 +124,8 @@ import com.termiusx.ui.theme.TerminalThemes
 
 private enum class SettingsPage {
     MAIN,
-    KEYBOARD_GESTURES
+    KEYBOARD_GESTURES,
+    CUSTOMIZE_KEYBOARD
 }
 
 private val autoLockOptions = listOf(
@@ -164,7 +165,11 @@ fun SettingsScreen(
     var appearanceSheetTab by remember { mutableStateOf<Int?>(null) }
 
     BackHandler(enabled = currentPage != SettingsPage.MAIN) {
-        currentPage = SettingsPage.MAIN
+        currentPage = if (currentPage == SettingsPage.CUSTOMIZE_KEYBOARD) {
+            SettingsPage.KEYBOARD_GESTURES
+        } else {
+            SettingsPage.MAIN
+        }
     }
 
     val exportCreator = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -183,7 +188,7 @@ fun SettingsScreen(
     AnimatedContent(
         targetState = currentPage,
         transitionSpec = {
-            if (targetState == SettingsPage.KEYBOARD_GESTURES) {
+            if (targetState.ordinal > initialState.ordinal) {
                 (slideInHorizontally { it / 4 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 4 } + fadeOut())
             } else {
                 (slideInHorizontally { -it / 4 } + fadeIn()) togetherWith (slideOutHorizontally { it / 4 } + fadeOut())
@@ -232,7 +237,13 @@ fun SettingsScreen(
             SettingsPage.KEYBOARD_GESTURES -> KeyboardGesturesSubScreen(
                 prefs = prefs,
                 viewModel = viewModel,
+                onOpenCustomizeKeyboard = { currentPage = SettingsPage.CUSTOMIZE_KEYBOARD },
                 onBack = { currentPage = SettingsPage.MAIN }
+            )
+            SettingsPage.CUSTOMIZE_KEYBOARD -> CustomizeKeyboardScreen(
+                prefs = prefs,
+                viewModel = viewModel,
+                onBack = { currentPage = SettingsPage.KEYBOARD_GESTURES }
             )
         }
     }
@@ -913,6 +924,7 @@ private fun MainSettingsDirectory(
 private fun KeyboardGesturesSubScreen(
     prefs: UserPreferences,
     viewModel: TermiVaultViewModel,
+    onOpenCustomizeKeyboard: () -> Unit,
     onBack: () -> Unit
 ) {
     var showScrollbackDialog by remember { mutableStateOf(false) }
@@ -1016,7 +1028,25 @@ private fun KeyboardGesturesSubScreen(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 SettingsNavigationRow(
                     index = 0,
-                    count = 4,
+                    count = 5,
+                    leadingContent = {
+                        ExpressiveIconMedallion(
+                            icon = Icons.Filled.Keyboard,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            size = 40.dp,
+                            iconSize = 20.dp,
+                            shape = CircleShape
+                        )
+                    },
+                    title = "Customize Extra Keyboard Bar",
+                    subtitle = "Reorder key groups, toggle signals, tmux & F-keys",
+                    onClick = onOpenCustomizeKeyboard,
+                    testTag = "btn_customize_keyboard"
+                )
+                SettingsNavigationRow(
+                    index = 1,
+                    count = 5,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.VolumeUp,
@@ -1032,8 +1062,8 @@ private fun KeyboardGesturesSubScreen(
                     onClick = { showVolUpDialog = true }
                 )
                 SettingsNavigationRow(
-                    index = 1,
-                    count = 4,
+                    index = 2,
+                    count = 5,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.VolumeUp,
@@ -1049,8 +1079,8 @@ private fun KeyboardGesturesSubScreen(
                     onClick = { showVolDownDialog = true }
                 )
                 SettingsNavigationRow(
-                    index = 2,
-                    count = 4,
+                    index = 3,
+                    count = 5,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.Smartphone,
@@ -1066,8 +1096,8 @@ private fun KeyboardGesturesSubScreen(
                     onClick = { showShakeDialog = true }
                 )
                 SettingsNavigationRow(
-                    index = 3,
-                    count = 4,
+                    index = 4,
+                    count = 5,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.Tune,
@@ -1079,7 +1109,7 @@ private fun KeyboardGesturesSubScreen(
                         )
                     },
                     title = "Custom Extra-Key Symbols",
-                    subtitle = prefs.customExtraKeys.ifBlank { "Default (~, /, |, -, _, :, ., &, >, <, *)" },
+                    subtitle = prefs.customExtraKeys.ifBlank { "Default (|, ~, /, -, _, :, &&, >, {})" },
                     onClick = { showCustomKeysDialog = true }
                 )
             }

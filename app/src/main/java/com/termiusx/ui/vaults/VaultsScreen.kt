@@ -44,15 +44,19 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Dns
@@ -61,14 +65,17 @@ import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Shield
@@ -217,6 +224,7 @@ fun VaultsScreen(
                 viewModel.updateSearchQuery("")
             }
             selectedCategory != VaultCategory.HOSTS -> {
+                viewModel.updateSearchQuery("")
                 viewModel.selectCategory(VaultCategory.HOSTS)
             }
         }
@@ -237,7 +245,7 @@ fun VaultsScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header — bulk selection action bar or clean single-row studio header
+            // Header — bulk selection action bar or clean single-row drawer header
             if (bulkSelectMode && selectedCategory == VaultCategory.HOSTS) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -310,7 +318,11 @@ fun VaultsScreen(
                         }
                     } else {
                         IconButton(
-                            onClick = { viewModel.selectCategory(VaultCategory.HOSTS) },
+                            onClick = {
+                                showSearchBar = false
+                                viewModel.updateSearchQuery("")
+                                viewModel.selectCategory(VaultCategory.HOSTS)
+                            },
                             modifier = Modifier.testTag("btn_back_hosts")
                         ) {
                             Icon(
@@ -567,7 +579,7 @@ fun VaultsScreen(
                         border = null,
                         label = { Text("All") },
                         colors = FilterChipDefaults.filterChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -580,7 +592,7 @@ fun VaultsScreen(
                             border = null,
                             label = { Text("#$tag") },
                             colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -872,6 +884,7 @@ fun VaultsScreen(
         )
     }
 }
+
 
 @Composable
 private fun FabMenuPill(

@@ -37,19 +37,18 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class VaultCategory(val label: String) {
-    HOSTS("Hosts"),
-    KEYCHAIN("Keychain"),
-    PORT_FORWARDING("Port Forwarding"),
-    SNIPPETS("Snippets"),
-    KNOWN_HOSTS("Trusted Hosts"),
-    LOGS("Session Logs")
+enum class VaultCategory(val label: String, val topBarTitle: String = label) {
+    HOSTS("Hosts", "Hosts"),
+    KEYCHAIN("Keychain", "Keychain"),
+    PORT_FORWARDING("Port forwarding", "Forwarding"),
+    SNIPPETS("Snippets", "Snippets"),
+    KNOWN_HOSTS("Known hosts", "Known hosts"),
+    LOGS("Logs", "Logs")
 }
 
 enum class MainDestination(val route: String, val label: String) {
-    VAULTS("hosts", "Hosts"),
-    TERMINAL("terminal", "Terminal"),
-    SFTP("sftp", "SFTP"),
+    HOSTS("hosts", "Hosts"),
+    CONNECTIONS("connections", "Connections"),
     SETTINGS("settings", "Settings")
 }
 
@@ -690,6 +689,12 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     fun setVolumeDownAction(action: HardwareKeyAction) = viewModelScope.launch { prefsRepository.updateVolumeDownAction(action) }
     fun setShakeAction(action: ShakeAction) = viewModelScope.launch { prefsRepository.updateShakeAction(action) }
     fun setCustomExtraKeys(raw: String) = viewModelScope.launch { prefsRepository.updateCustomExtraKeys(raw) }
+    fun setKeyboardGroupsOrder(order: String) = viewModelScope.launch { prefsRepository.updateKeyboardGroupsOrder(order) }
+    fun setTerminalType(type: String) = viewModelScope.launch { prefsRepository.updateTerminalType(type) }
+    fun setHotkeysMode(mode: String) = viewModelScope.launch { prefsRepository.updateHotkeysMode(mode) }
+    fun setCursorSpeed(speed: String) = viewModelScope.launch { prefsRepository.updateCursorSpeed(speed) }
+    fun setKeepAliveIntervalSec(sec: Int) = viewModelScope.launch { prefsRepository.updateKeepAliveIntervalSec(sec) }
+    fun setKeepAliveMaxCount(count: Int) = viewModelScope.launch { prefsRepository.updateKeepAliveMaxCount(count) }
     fun setDefaultCompression(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateDefaultCompression(enabled) }
     fun setAutoReconnectOnNetworkChange(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateAutoReconnectOnNetworkChange(enabled) }
     fun resetPreferences() = viewModelScope.launch {
