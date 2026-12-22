@@ -2,28 +2,42 @@ package com.termiusx.ui.vaults
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AltRoute
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -34,22 +48,25 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,6 +76,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -66,14 +85,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.termiusx.data.local.ConnectionProtocol
 import com.termiusx.data.local.HostEntity
 import com.termiusx.data.local.HostGroupEntity
 import com.termiusx.data.local.KeychainEntity
 import com.termiusx.data.local.ProxyType
 import com.termiusx.data.local.SnippetEntity
+import com.termiusx.ssh.SshConfigParser
 import com.termiusx.ui.theme.HostIconStyle
 import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.TermiVaultThemeExtras
@@ -83,6 +106,92 @@ private fun ProxyType.displayLabel(): String = when (this) {
     ProxyType.NONE -> "None"
     ProxyType.HTTP -> "HTTP"
     ProxyType.SOCKS5 -> "SOCKS5"
+}
+
+private fun ConnectionProtocol.shortSegmentLabel(): String = when (this) {
+    ConnectionProtocol.SSH -> "SSH"
+    ConnectionProtocol.RESILIENT_SSH -> "Resilient"
+    ConnectionProtocol.TELNET -> "Telnet"
+    ConnectionProtocol.LOCAL -> "Local"
+}
+
+private val hostAccentSwatches = listOf(
+    "" to "Auto",
+    "#00E5B8" to "Mint",
+    "#3B82F6" to "Cobalt",
+    "#8B5CF6" to "Violet",
+    "#EC4899" to "Rose",
+    "#F97316" to "Amber",
+    "#22C55E" to "Emerald",
+    "#EF4444" to "Crimson"
+)
+
+private data class ParsedHostAddressEntry(
+    val address: String,
+    val extractedPort: Int? = null,
+    val extractedUser: String? = null,
+    val extractedProtocol: ConnectionProtocol? = null
+)
+
+private fun parseSmartAddressInput(
+    raw: String,
+    currentProtocol: ConnectionProtocol
+): ParsedHostAddressEntry {
+    val trimmed = raw.trim()
+    if (trimmed.startsWith("ssh://", ignoreCase = true) ||
+        trimmed.startsWith("telnet://", ignoreCase = true)
+    ) {
+        val parsed = SshConfigParser.parseQuickTarget(trimmed, currentProtocol)
+        if (parsed.address.isNotBlank()) {
+            return ParsedHostAddressEntry(
+                address = parsed.address,
+                extractedPort = parsed.port,
+                extractedUser = parsed.username.takeIf { it.isNotBlank() && it != "root" }
+                    ?: if (trimmed.contains("@")) parsed.username else null,
+                extractedProtocol = parsed.protocol
+            )
+        }
+    }
+
+    if (trimmed.contains('@') && !trimmed.endsWith('@')) {
+        val parsed = SshConfigParser.parseQuickTarget(trimmed, currentProtocol)
+        val hasExplicitPort = trimmed.substringAfter('@').contains(':')
+        return ParsedHostAddressEntry(
+            address = parsed.address,
+            extractedPort = if (hasExplicitPort) parsed.port else null,
+            extractedUser = parsed.username.takeIf { it.isNotBlank() }
+        )
+    }
+
+    // [ipv6]:port
+    if (trimmed.startsWith("[")) {
+        val closeIdx = trimmed.indexOf(']')
+        if (closeIdx > 1) {
+            val rest = trimmed.substring(closeIdx + 1)
+            if (rest.startsWith(":") && rest.length > 1) {
+                val p = rest.drop(1).toIntOrNull()?.takeIf { it in 1..65535 }
+                if (p != null) {
+                    return ParsedHostAddressEntry(
+                        address = trimmed.substring(1, closeIdx),
+                        extractedPort = p
+                    )
+                }
+            }
+        }
+    }
+
+    // host.tld:port or ipv4:port or localhost:port (avoid interfering with unbracketed IPv6 typing)
+    if (trimmed.count { it == ':' } == 1) {
+        val hostPart = trimmed.substringBefore(':')
+        val portPart = trimmed.substringAfter(':')
+        val portVal = portPart.toIntOrNull()?.takeIf { it in 1..65535 }
+        val looksLikeDomainOrIpv4 = hostPart.contains('.') || hostPart.equals("localhost", ignoreCase = true)
+        if (looksLikeDomainOrIpv4 && portVal != null) {
+            return ParsedHostAddressEntry(address = hostPart, extractedPort = portVal)
+        }
+    }
+
+    return ParsedHostAddressEntry(address = raw)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -97,7 +206,6 @@ fun HostEditorSheet(
     onSave: (HostEntity, rawPassword: String?, rawProxyPassword: String?) -> Unit,
     onDelete: ((HostEntity) -> Unit)? = null
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extras = TermiVaultThemeExtras
 
     var label by remember { mutableStateOf(initialHost?.label ?: "") }
@@ -141,8 +249,8 @@ fun HostEditorSheet(
     var tags by remember { mutableStateOf(initialHost?.tags ?: "") }
     var notes by remember { mutableStateOf(initialHost?.notes ?: "") }
     var osIcon by remember { mutableStateOf(initialHost?.osIcon ?: "linux") }
+    var showBadgePicker by remember { mutableStateOf(false) }
 
-    // Collapsible sections — expanded automatically when editing a host that uses those options
     val hasRoutingConfigured = initialHost != null && (
         initialHost.groupId != null ||
             initialHost.jumpHostId != null ||
@@ -153,6 +261,8 @@ fun HostEditorSheet(
             initialHost.envVars.isNotBlank() ||
             initialHost.themeId.isNotBlank() ||
             initialHost.agentForwarding ||
+            initialHost.compressionEnabled ||
+            initialHost.legacyAlgorithms ||
             initialHost.tags.isNotBlank() ||
             initialHost.notes.isNotBlank()
         )
@@ -161,12 +271,787 @@ fun HostEditorSheet(
 
     val selectedGroup = groups.firstOrNull { it.id == selectedGroupId }
     val parsedPort = portText.toIntOrNull()
-    val portInvalid = portText.isNotEmpty() && (parsedPort == null || parsedPort !in 1..65535)
+    val portInvalid = protocol != ConnectionProtocol.LOCAL &&
+        portText.isNotEmpty() &&
+        (parsedPort == null || parsedPort !in 1..65535)
     val parsedProxyPort = proxyPortText.toIntOrNull()
     val proxyPortInvalid = proxyType != ProxyType.NONE &&
         proxyPortText.isNotEmpty() &&
         (parsedProxyPort == null || parsedProxyPort !in 1..65535)
-    val canSave = address.isNotBlank() && !portInvalid && !proxyPortInvalid
+    val canSave = (protocol == ConnectionProtocol.LOCAL || address.isNotBlank()) &&
+        !portInvalid &&
+        !proxyPortInvalid
+
+    val selectedBadge = remember(osIcon) { HostIconStyle.fromId(osIcon) }
+    val customAccentColor = remember(customColorHex) {
+        if (customColorHex.isNotBlank()) {
+            runCatching { Color(android.graphics.Color.parseColor(customColorHex)) }.getOrNull()
+        } else {
+            null
+        }
+    }
+    val badgeTint = customAccentColor ?: selectedBadge.tintFor(extras.isDark)
+    val badgeContainer = customAccentColor?.copy(alpha = if (extras.isDark) 0.18f else 0.14f)
+        ?: selectedBadge.containerFor(extras.isDark)
+
+    fun saveHostAction() {
+        var finalAddr = address.trim()
+        var finalPort = parsedPort
+        var finalUser = username.trim()
+
+        // Final safeguard if user entered host:port on a bare hostname without dots
+        if (protocol != ConnectionProtocol.LOCAL &&
+            finalAddr.count { it == ':' } == 1 &&
+            finalPort == null
+        ) {
+            val maybeHost = finalAddr.substringBefore(':').trim()
+            val maybePort = finalAddr.substringAfter(':').trim().toIntOrNull()
+            if (maybeHost.isNotEmpty() && maybePort != null && maybePort in 1..65535) {
+                finalAddr = maybeHost
+                finalPort = maybePort
+            }
+        }
+        if (protocol == ConnectionProtocol.LOCAL && finalAddr.isBlank()) {
+            finalAddr = "localhost"
+        }
+
+        val entity = (initialHost ?: HostEntity(label = "", address = "")).copy(
+            label = label.trim().ifBlank { finalAddr },
+            address = finalAddr,
+            port = if (protocol == ConnectionProtocol.LOCAL) null else finalPort,
+            protocol = protocol.name,
+            username = finalUser,
+            keychainId = selectedKeychainId,
+            groupId = selectedGroupId,
+            jumpHostId = selectedJumpHostId,
+            proxyType = proxyType.name,
+            proxyHost = proxyHost.trim(),
+            proxyPort = parsedProxyPort ?: 1080,
+            proxyUsername = proxyUsername.trim(),
+            envVars = envVars.trim(),
+            startupSnippetId = startupSnippetId,
+            themeId = themeId,
+            fontSizeSp = if (useCustomFontSize) customFontSizeSp else null,
+            customColorHex = customColorHex,
+            keepAliveSeconds = keepAliveText.toIntOrNull() ?: 30,
+            connectTimeoutSec = (connectTimeoutText.toIntOrNull() ?: 15).coerceIn(5, 120),
+            agentForwarding = agentForwarding,
+            compressionEnabled = compressionEnabled,
+            legacyAlgorithms = legacyAlgorithms,
+            tags = tags.trim(),
+            notes = notes.trim(),
+            osIcon = osIcon
+        )
+        val passArg = when {
+            clearPassword -> ""
+            password.isNotEmpty() -> password
+            else -> null
+        }
+        val proxyPassArg = proxyPassword.takeIf { it.isNotEmpty() }
+        onSave(entity, passArg, proxyPassArg)
+        onDismiss()
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Close editor"
+                            )
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = if (initialHost == null) "New host" else "Edit host",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    actions = {
+                        if (initialHost != null && onDelete != null) {
+                            IconButton(onClick = { onDelete(initialHost); onDismiss() }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = "Delete host",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = ::saveHostAction,
+                            enabled = canSave,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            modifier = Modifier
+                                .padding(end = 10.dp)
+                                .testTag("save_host_button")
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                )
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .imePadding(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 640.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // 1. Identity & Protocol Card
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    onClick = { showBadgePicker = true },
+                                    color = badgeContainer,
+                                    shape = RoundedCornerShape(18.dp),
+                                    border = BorderStroke(1.2.dp, badgeTint.copy(alpha = 0.5f)),
+                                    modifier = Modifier.size(56.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = selectedBadge.icon,
+                                            contentDescription = "Change server badge and color (${selectedBadge.label})",
+                                            tint = badgeTint,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(3.dp)
+                                                .size(18.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Edit,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = label,
+                                    onValueChange = { label = it },
+                                    label = { Text("Label") },
+                                    placeholder = { Text("Production API") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("host_label_input")
+                                )
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Protocol",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                SingleChoiceSegmentedButtonRow(
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    val protocols = ConnectionProtocol.entries
+                                    protocols.forEachIndexed { index, p ->
+                                        SegmentedButton(
+                                            selected = protocol == p,
+                                            onClick = { protocol = p },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = index,
+                                                count = protocols.size
+                                            ),
+                                            icon = {}
+                                        ) {
+                                            Text(
+                                                text = p.shortSegmentLabel(),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. Connection Card
+                    if (protocol == ConnectionProtocol.LOCAL) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Dns,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Column {
+                                    Text(
+                                        text = "On-device terminal shell",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Launches a local Android shell directly with no remote network connection.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                EditorSectionTitle(
+                                    icon = Icons.Filled.Dns,
+                                    title = "Connection"
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = address,
+                                        onValueChange = { incoming ->
+                                            val parsed = parseSmartAddressInput(incoming, protocol)
+                                            address = parsed.address
+                                            parsed.extractedPort?.let { portText = it.toString() }
+                                            parsed.extractedUser?.let {
+                                                if (username.isBlank() || incoming.contains("@")) {
+                                                    username = it
+                                                }
+                                            }
+                                            parsed.extractedProtocol?.let { protocol = it }
+                                        },
+                                        label = { Text("Hostname or IP *") },
+                                        placeholder = { Text("192.168.1.10 or user@host:22") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Uri,
+                                            imeAction = ImeAction.Next
+                                        ),
+                                        modifier = Modifier
+                                            .weight(2.15f)
+                                            .testTag("host_address_input")
+                                    )
+
+                                    OutlinedTextField(
+                                        value = portText,
+                                        onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                                        label = {
+                                            val inheritedPort = selectedGroup?.defaultPort ?: protocol.defaultPort
+                                            Text("Port ($inheritedPort)")
+                                        },
+                                        isError = portInvalid,
+                                        supportingText = if (portInvalid) {
+                                            { Text("1–65535") }
+                                        } else null,
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Number,
+                                            imeAction = ImeAction.Next
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1.05f)
+                                            .testTag("host_port_input")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Credentials Card (SSH / Resilient SSH)
+                    if (protocol == ConnectionProtocol.SSH || protocol == ConnectionProtocol.RESILIENT_SSH) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                EditorSectionTitle(
+                                    icon = Icons.Filled.Key,
+                                    title = "Credentials"
+                                )
+
+                                OutlinedTextField(
+                                    value = username,
+                                    onValueChange = { username = it },
+                                    label = {
+                                        val hint = selectedGroup?.defaultUsername?.takeIf { it.isNotBlank() } ?: "root"
+                                        Text("Username (default: $hint)")
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("host_username_input")
+                                )
+
+                                NullableDropdownPicker(
+                                    label = "SSH Key / Credential (Keychain)",
+                                    selectedLabel = keychain.firstOrNull { it.id == selectedKeychainId }?.let {
+                                        "${it.label} (${it.algorithm})"
+                                    } ?: selectedGroup?.defaultKeychainId?.let { gKid ->
+                                        keychain.firstOrNull { it.id == gKid }?.let { "Inherited: ${it.label}" }
+                                    } ?: "None (use password)",
+                                    items = keychain.map { it.id to "${it.label} (${it.algorithm})" },
+                                    noneLabel = "None / Inherit",
+                                    onSelect = { selectedKeychainId = it }
+                                )
+
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    OutlinedTextField(
+                                        value = password,
+                                        onValueChange = { password = it; clearPassword = false },
+                                        label = {
+                                            Text(
+                                                when {
+                                                    clearPassword -> "Password will be cleared"
+                                                    initialHost?.encryptedPassword?.isNotEmpty() == true -> "Password (saved — leave blank to keep)"
+                                                    else -> "Password (optional)"
+                                                }
+                                            )
+                                        },
+                                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            IconButton(onClick = { showPassword = !showPassword }) {
+                                                Icon(
+                                                    imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                                    contentDescription = if (showPassword) "Hide password" else "Show password"
+                                                )
+                                            }
+                                        },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("host_password_input")
+                                    )
+                                    if (initialHost?.encryptedPassword?.isNotEmpty() == true && !clearPassword && password.isEmpty()) {
+                                        TextButton(
+                                            onClick = { clearPassword = true },
+                                            modifier = Modifier.align(Alignment.End)
+                                        ) {
+                                            Text("Clear saved password", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. Organization & Routing (Expandable M3 Card)
+                    CollapsibleFormSection(
+                        title = "Organization & Routing",
+                        summary = buildString {
+                            val parts = mutableListOf<String>()
+                            groups.firstOrNull { it.id == selectedGroupId }?.let { parts.add(it.name) }
+                            hosts.firstOrNull { it.id == selectedJumpHostId }?.let { parts.add("Via ${it.label}") }
+                            if (proxyType != ProxyType.NONE) parts.add("${proxyType.displayLabel()} proxy")
+                            append(if (parts.isEmpty()) "Group, jump host & proxy" else parts.joinToString(" · "))
+                        },
+                        icon = Icons.Filled.AltRoute,
+                        expanded = routingExpanded,
+                        onToggle = { routingExpanded = !routingExpanded }
+                    ) {
+                        NullableDropdownPicker(
+                            label = "Parent Group (inherits defaults)",
+                            selectedLabel = groups.firstOrNull { it.id == selectedGroupId }?.name ?: "No Group",
+                            items = groups.map { it.id to it.name },
+                            noneLabel = "No Group",
+                            onSelect = { selectedGroupId = it }
+                        )
+
+                        if (protocol == ConnectionProtocol.SSH || protocol == ConnectionProtocol.RESILIENT_SSH) {
+                            val jumpCandidates = hosts.filter { it.id != initialHost?.id }
+                            NullableDropdownPicker(
+                                label = "Host Chain / Jump Host (Bastion)",
+                                selectedLabel = hosts.firstOrNull { it.id == selectedJumpHostId }?.label ?: "Direct Connection",
+                                items = jumpCandidates.map { it.id to "${it.label} (${it.address})" },
+                                noneLabel = "Direct Connection",
+                                onSelect = { selectedJumpHostId = it }
+                            )
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Proxy",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                SingleChoiceSegmentedButtonRow(
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    val proxies = ProxyType.entries
+                                    proxies.forEachIndexed { index, pt ->
+                                        SegmentedButton(
+                                            selected = proxyType == pt,
+                                            onClick = { proxyType = pt },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = index,
+                                                count = proxies.size
+                                            )
+                                        ) {
+                                            Text(pt.displayLabel(), maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (proxyType != ProxyType.NONE) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = proxyHost,
+                                        onValueChange = { proxyHost = it },
+                                        label = { Text("Proxy Host") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(2f)
+                                    )
+                                    OutlinedTextField(
+                                        value = proxyPortText,
+                                        onValueChange = { proxyPortText = it.filter(Char::isDigit).take(5) },
+                                        label = { Text("Port") },
+                                        isError = proxyPortInvalid,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = proxyUsername,
+                                        onValueChange = { proxyUsername = it },
+                                        label = { Text("Proxy User") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = proxyPassword,
+                                        onValueChange = { proxyPassword = it },
+                                        label = { Text("Proxy Pass") },
+                                        visualTransformation = if (showProxyPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            IconButton(onClick = { showProxyPassword = !showProxyPassword }) {
+                                                Icon(
+                                                    imageVector = if (showProxyPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                                    contentDescription = if (showProxyPassword) "Hide proxy password" else "Show proxy password"
+                                                )
+                                            }
+                                        },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 5. Automation & Terminal (Expandable M3 Card)
+                    CollapsibleFormSection(
+                        title = "Terminal & Advanced",
+                        summary = buildString {
+                            val parts = mutableListOf<String>()
+                            snippets.firstOrNull { it.id == startupSnippetId }?.let { parts.add(it.title) }
+                            if (themeId.isNotBlank()) TerminalThemes.allThemes.firstOrNull { it.id == themeId }?.let { parts.add(it.name) }
+                            if (tags.isNotBlank()) parts.add("Tagged")
+                            if (agentForwarding) parts.add("Agent fwd")
+                            append(if (parts.isEmpty()) "Snippet, theme, env vars, keep-alive & notes" else parts.joinToString(" · "))
+                        },
+                        icon = Icons.Filled.Tune,
+                        expanded = automationExpanded,
+                        onToggle = { automationExpanded = !automationExpanded }
+                    ) {
+                        NullableDropdownPicker(
+                            label = "Startup Snippet",
+                            selectedLabel = snippets.firstOrNull { it.id == startupSnippetId }?.title ?: "None",
+                            items = snippets.map { it.id to it.title },
+                            noneLabel = "None",
+                            onSelect = { startupSnippetId = it }
+                        )
+
+                        OutlinedTextField(
+                            value = envVars,
+                            onValueChange = { envVars = it },
+                            label = { Text("Environment Variables (KEY=VALUE per line)") },
+                            textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 12.sp),
+                            minLines = 2,
+                            maxLines = 4,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        StringDropdownPicker(
+                            label = "Terminal Theme Override",
+                            selectedLabel = TerminalThemes.allThemes.firstOrNull { it.id == themeId }?.name ?: "Use Global / Group Theme",
+                            items = listOf("" to "Use Global / Group Theme") + TerminalThemes.allThemes.map { it.id to it.name },
+                            onSelect = { themeId = it }
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        EditorSwitchRow(
+                            title = "Per-Host Font Size",
+                            subtitle = if (useCustomFontSize) "${customFontSizeSp.toInt()} sp override active" else "Use global terminal font size",
+                            checked = useCustomFontSize,
+                            onCheckedChange = { useCustomFontSize = it }
+                        )
+                        AnimatedVisibility(visible = useCustomFontSize) {
+                            Column {
+                                Text(
+                                    text = "Terminal Font Size: ${customFontSizeSp.toInt()} sp",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Slider(
+                                    value = customFontSizeSp,
+                                    onValueChange = { customFontSizeSp = it },
+                                    valueRange = 8f..26f
+                                )
+                            }
+                        }
+
+                        EditorSwitchRow(
+                            title = "SSH Agent Forwarding",
+                            subtitle = "Forward local identities through this host",
+                            checked = agentForwarding,
+                            onCheckedChange = { agentForwarding = it }
+                        )
+
+                        EditorSwitchRow(
+                            title = "SSH Compression (zlib)",
+                            subtitle = "Helps on slow or high-latency links",
+                            checked = compressionEnabled,
+                            onCheckedChange = { compressionEnabled = it }
+                        )
+
+                        EditorSwitchRow(
+                            title = "Legacy Algorithms (ssh-rsa / SHA-1)",
+                            subtitle = "Enable only for older routers or switches",
+                            checked = legacyAlgorithms,
+                            onCheckedChange = { legacyAlgorithms = it }
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = keepAliveText,
+                                onValueChange = { keepAliveText = it.filter(Char::isDigit).take(4) },
+                                label = { Text("Keep-Alive (s)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = connectTimeoutText,
+                                onValueChange = { connectTimeoutText = it.filter(Char::isDigit).take(3) },
+                                label = { Text("Timeout (s)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = tags,
+                            onValueChange = { tags = it },
+                            label = { Text("Tags (comma separated)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = notes,
+                            onValueChange = { notes = it },
+                            label = { Text("Notes") },
+                            minLines = 2,
+                            maxLines = 3,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+        }
+    }
+
+    if (showBadgePicker) {
+        HostBadgeAndColorSheet(
+            selectedIconId = osIcon,
+            selectedColorHex = customColorHex,
+            onSelectIcon = { osIcon = it },
+            onSelectColor = { customColorHex = it },
+            onDismiss = { showBadgePicker = false }
+        )
+    }
+}
+
+@Composable
+private fun EditorSectionTitle(
+    icon: ImageVector,
+    title: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@Composable
+private fun EditorSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            thumbContent = if (checked) {
+                {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(SwitchDefaults.IconSize)
+                    )
+                }
+            } else null
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HostBadgeAndColorSheet(
+    selectedIconId: String,
+    selectedColorHex: String,
+    onSelectIcon: (String) -> Unit,
+    onSelectColor: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val extras = TermiVaultThemeExtras
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -177,10 +1062,9 @@ fun HostEditorSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -188,110 +1072,87 @@ fun HostEditorSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (initialHost == null) "New Host" else "Edit Host",
-                    style = MaterialTheme.typography.headlineSmall,
+                    text = "Badge & accent",
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Row {
-                    if (initialHost != null && onDelete != null) {
-                        IconButton(onClick = { onDelete(initialHost); onDismiss() }) {
-                            Icon(
-                                Icons.Filled.Delete,
-                                contentDescription = "Delete host",
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = "Close editor",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                TextButton(onClick = onDismiss) {
+                    Text("Done")
                 }
             }
 
-            OutlinedTextField(
-                value = label,
-                onValueChange = { label = it },
-                label = { Text("Label (e.g. Production API)") },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                modifier = Modifier.fillMaxWidth().testTag("host_label_input")
-            )
-
-            // Server Badge Picker with clear labels & guaranteed 48dp touch height
             Text(
-                "Server Badge",
+                text = "Server Badge",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                HostIconStyle.entries.forEach { badge ->
-                    val selected = osIcon == badge.id
-                    val tint = badge.tintFor(extras.isDark)
-                    Surface(
-                        onClick = { osIcon = badge.id },
-                        color = if (selected) badge.containerFor(extras.isDark) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(14.dp),
-                        border = if (selected) BorderStroke(1.5.dp, tint) else null,
-                        modifier = Modifier.height(48.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                HostIconStyle.entries.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Icon(
-                                imageVector = badge.icon,
-                                contentDescription = "${badge.label} badge${if (selected) ", selected" else ""}",
-                                tint = tint,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = badge.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) tint else MaterialTheme.colorScheme.onSurface
-                            )
+                        rowItems.forEach { badge ->
+                            val selected = selectedIconId == badge.id
+                            val tint = badge.tintFor(extras.isDark)
+                            Surface(
+                                onClick = { onSelectIcon(badge.id) },
+                                color = if (selected) badge.containerFor(extras.isDark)
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(14.dp),
+                                border = if (selected) BorderStroke(1.5.dp, tint) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = badge.icon,
+                                        contentDescription = "${badge.label} badge${if (selected) ", selected" else ""}",
+                                        tint = tint,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = badge.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) tint else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(Modifier.weight(1f))
                         }
                     }
                 }
             }
 
-            // Optional Custom Accent Color Swatches
             Text(
-                "Accent Color",
+                text = "Accent Color",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            val colorSwatches = listOf(
-                "" to "Auto",
-                "#00E5B8" to "Mint",
-                "#3B82F6" to "Cobalt",
-                "#8B5CF6" to "Violet",
-                "#EC4899" to "Rose",
-                "#F97316" to "Amber",
-                "#22C55E" to "Emerald",
-                "#EF4444" to "Crimson"
-            )
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                colorSwatches.forEach { (hex, name) ->
-                    val selected = customColorHex.equals(hex, ignoreCase = true)
+                hostAccentSwatches.forEach { (hex, name) ->
+                    val selected = selectedColorHex.equals(hex, ignoreCase = true)
                     val swatchColor = if (hex.isEmpty()) MaterialTheme.colorScheme.surfaceContainerHighest
                     else Color(android.graphics.Color.parseColor(hex))
                     Surface(
-                        onClick = { customColorHex = hex },
+                        onClick = { onSelectColor(hex) },
                         color = swatchColor,
                         shape = CircleShape,
                         border = if (selected) BorderStroke(2.5.dp, MaterialTheme.colorScheme.onSurface) else null,
@@ -299,430 +1160,23 @@ fun HostEditorSheet(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (hex.isEmpty()) {
-                                Text("Auto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                                Text(
+                                    text = "Auto",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             } else if (selected) {
-                                Icon(Icons.Filled.Check, contentDescription = "$name selected", tint = Color(0xFF0A0F14), modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Protocol chips
-            Text(
-                "Protocol",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ConnectionProtocol.entries.forEach { p ->
-                    FilterChip(
-                        selected = protocol == p,
-                        onClick = { protocol = p },
-                        shape = CircleShape,
-                        border = null,
-                        label = { Text(p.label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    )
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it },
-                    label = { Text("IP or Hostname *") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    modifier = Modifier.weight(2.2f).testTag("host_address_input")
-                )
-                OutlinedTextField(
-                    value = portText,
-                    onValueChange = { portText = it.filter(Char::isDigit).take(5) },
-                    label = {
-                        val inheritedPort = selectedGroup?.defaultPort ?: protocol.defaultPort
-                        Text("Port ($inheritedPort)")
-                    },
-                    isError = portInvalid,
-                    supportingText = if (portInvalid) {
-                        { Text("1–65535") }
-                    } else null,
-                    shape = RoundedCornerShape(16.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                    singleLine = true,
-                    modifier = Modifier.weight(1.1f).testTag("host_port_input")
-                )
-            }
-
-            if (protocol == ConnectionProtocol.SSH || protocol == ConnectionProtocol.RESILIENT_SSH) {
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = {
-                        val hint = selectedGroup?.defaultUsername?.takeIf { it.isNotBlank() } ?: "root"
-                        Text("Username (default: $hint)")
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                    modifier = Modifier.fillMaxWidth().testTag("host_username_input")
-                )
-
-                NullableDropdownPicker(
-                    label = "SSH Key / Credential (Keychain)",
-                    selectedLabel = keychain.firstOrNull { it.id == selectedKeychainId }?.let {
-                        "${it.label} (${it.algorithm})"
-                    } ?: selectedGroup?.defaultKeychainId?.let { gKid ->
-                        keychain.firstOrNull { it.id == gKid }?.let { "Inherited: ${it.label}" }
-                    } ?: "None (use password)",
-                    items = keychain.map { it.id to "${it.label} (${it.algorithm})" },
-                    noneLabel = "None / Inherit",
-                    onSelect = { selectedKeychainId = it }
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it; clearPassword = false },
-                        label = {
-                            Text(
-                                when {
-                                    clearPassword -> "Password will be cleared"
-                                    initialHost?.encryptedPassword?.isNotEmpty() == true -> "Password (saved — leave blank to keep)"
-                                    else -> "Password (optional)"
-                                }
-                            )
-                        },
-                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
                                 Icon(
-                                    imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (showPassword) "Hide password" else "Show password"
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "$name selected",
+                                    tint = Color(0xFF0A0F14),
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("host_password_input")
-                    )
-                    if (initialHost?.encryptedPassword?.isNotEmpty() == true && !clearPassword && password.isEmpty()) {
-                        TextButton(
-                            onClick = { clearPassword = true },
-                            modifier = Modifier.align(Alignment.End)
-                        ) {
-                            Text("Clear saved password", color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
             }
-
-            // Collapsible: Organization & Routing
-            CollapsibleFormSection(
-                title = "Organization & Routing",
-                summary = buildString {
-                    val parts = mutableListOf<String>()
-                    groups.firstOrNull { it.id == selectedGroupId }?.let { parts.add(it.name) }
-                    hosts.firstOrNull { it.id == selectedJumpHostId }?.let { parts.add("Via ${it.label}") }
-                    if (proxyType != ProxyType.NONE) parts.add("${proxyType.displayLabel()} proxy")
-                    append(if (parts.isEmpty()) "Group, jump host & proxy" else parts.joinToString(" · "))
-                },
-                expanded = routingExpanded,
-                onToggle = { routingExpanded = !routingExpanded }
-            ) {
-                NullableDropdownPicker(
-                    label = "Parent Group (inherits defaults)",
-                    selectedLabel = groups.firstOrNull { it.id == selectedGroupId }?.name ?: "No Group",
-                    items = groups.map { it.id to it.name },
-                    noneLabel = "No Group",
-                    onSelect = { selectedGroupId = it }
-                )
-
-                if (protocol == ConnectionProtocol.SSH || protocol == ConnectionProtocol.RESILIENT_SSH) {
-                    val jumpCandidates = hosts.filter { it.id != initialHost?.id }
-                    NullableDropdownPicker(
-                        label = "Host Chain / Jump Host (Bastion)",
-                        selectedLabel = hosts.firstOrNull { it.id == selectedJumpHostId }?.label ?: "Direct Connection",
-                        items = jumpCandidates.map { it.id to "${it.label} (${it.address})" },
-                        noneLabel = "Direct Connection",
-                        onSelect = { selectedJumpHostId = it }
-                    )
-
-                    Text(
-                        "Proxy",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ProxyType.entries.forEach { pt ->
-                            FilterChip(
-                                selected = proxyType == pt,
-                                onClick = { proxyType = pt },
-                                shape = CircleShape,
-                                border = null,
-                                label = { Text(pt.displayLabel()) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            )
-                        }
-                    }
-                    if (proxyType != ProxyType.NONE) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = proxyHost,
-                                onValueChange = { proxyHost = it },
-                                label = { Text("Proxy Host") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(2f)
-                            )
-                            OutlinedTextField(
-                                value = proxyPortText,
-                                onValueChange = { proxyPortText = it.filter(Char::isDigit).take(5) },
-                                label = { Text("Port") },
-                                isError = proxyPortInvalid,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = proxyUsername,
-                                onValueChange = { proxyUsername = it },
-                                label = { Text("Proxy User") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = proxyPassword,
-                                onValueChange = { proxyPassword = it },
-                                label = { Text("Proxy Pass") },
-                                visualTransformation = if (showProxyPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showProxyPassword = !showProxyPassword }) {
-                                        Icon(
-                                            imageVector = if (showProxyPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                            contentDescription = if (showProxyPassword) "Hide proxy password" else "Show proxy password"
-                                        )
-                                    }
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Collapsible: Automation & Terminal
-            CollapsibleFormSection(
-                title = "Automation & Terminal",
-                summary = buildString {
-                    val parts = mutableListOf<String>()
-                    snippets.firstOrNull { it.id == startupSnippetId }?.let { parts.add(it.title) }
-                    if (themeId.isNotBlank()) TerminalThemes.allThemes.firstOrNull { it.id == themeId }?.let { parts.add(it.name) }
-                    if (tags.isNotBlank()) parts.add("Tagged")
-                    if (agentForwarding) parts.add("Agent fwd")
-                    append(if (parts.isEmpty()) "Snippet, theme, env vars, tags & notes" else parts.joinToString(" · "))
-                },
-                expanded = automationExpanded,
-                onToggle = { automationExpanded = !automationExpanded }
-            ) {
-                NullableDropdownPicker(
-                    label = "Startup Snippet",
-                    selectedLabel = snippets.firstOrNull { it.id == startupSnippetId }?.title ?: "None",
-                    items = snippets.map { it.id to it.title },
-                    noneLabel = "None",
-                    onSelect = { startupSnippetId = it }
-                )
-
-                OutlinedTextField(
-                    value = envVars,
-                    onValueChange = { envVars = it },
-                    label = { Text("Environment Variables (KEY=VALUE per line)") },
-                    textStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 12.sp),
-                    minLines = 2,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                StringDropdownPicker(
-                    label = "Terminal Theme Override",
-                    selectedLabel = TerminalThemes.allThemes.firstOrNull { it.id == themeId }?.name ?: "Use Global / Group Theme",
-                    items = listOf("" to "Use Global / Group Theme") + TerminalThemes.allThemes.map { it.id to it.name },
-                    onSelect = { themeId = it }
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Per-Host Font Size",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Switch(checked = useCustomFontSize, onCheckedChange = { useCustomFontSize = it })
-                }
-                AnimatedVisibility(visible = useCustomFontSize) {
-                    Column {
-                        Text(
-                            "Terminal Font Size: ${customFontSizeSp.toInt()} sp",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Slider(
-                            value = customFontSizeSp,
-                            onValueChange = { customFontSizeSp = it },
-                            valueRange = 8f..26f
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "SSH Agent Forwarding",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Switch(checked = agentForwarding, onCheckedChange = { agentForwarding = it })
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("SSH Compression (zlib)", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                        Text("Helps on slow or high-latency links", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(checked = compressionEnabled, onCheckedChange = { compressionEnabled = it })
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Legacy Algorithms (ssh-rsa / SHA-1)", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                        Text("Enable only for older routers or switches", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(checked = legacyAlgorithms, onCheckedChange = { legacyAlgorithms = it })
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = keepAliveText,
-                        onValueChange = { keepAliveText = it.filter(Char::isDigit).take(4) },
-                        label = { Text("Keep-Alive (s)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = connectTimeoutText,
-                        onValueChange = { connectTimeoutText = it.filter(Char::isDigit).take(3) },
-                        label = { Text("Timeout (s)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                OutlinedTextField(
-                    value = tags,
-                    onValueChange = { tags = it },
-                    label = { Text("Tags (comma separated)") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Notes") },
-                    minLines = 2,
-                    maxLines = 3,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            Spacer(Modifier.height(4.dp))
-            Button(
-                onClick = {
-                    val entity = (initialHost ?: HostEntity(label = "", address = "")).copy(
-                        label = label.trim().ifBlank { address.trim() },
-                        address = address.trim(),
-                        port = parsedPort,
-                        protocol = protocol.name,
-                        username = username.trim(),
-                        keychainId = selectedKeychainId,
-                        groupId = selectedGroupId,
-                        jumpHostId = selectedJumpHostId,
-                        proxyType = proxyType.name,
-                        proxyHost = proxyHost.trim(),
-                        proxyPort = parsedProxyPort ?: 1080,
-                        proxyUsername = proxyUsername.trim(),
-                        envVars = envVars.trim(),
-                        startupSnippetId = startupSnippetId,
-                        themeId = themeId,
-                        fontSizeSp = if (useCustomFontSize) customFontSizeSp else null,
-                        customColorHex = customColorHex,
-                        keepAliveSeconds = keepAliveText.toIntOrNull() ?: 30,
-                        connectTimeoutSec = (connectTimeoutText.toIntOrNull() ?: 15).coerceIn(5, 120),
-                        agentForwarding = agentForwarding,
-                        compressionEnabled = compressionEnabled,
-                        legacyAlgorithms = legacyAlgorithms,
-                        tags = tags.trim(),
-                        notes = notes.trim(),
-                        osIcon = osIcon
-                    )
-                    val passArg = when {
-                        clearPassword -> ""
-                        password.isNotEmpty() -> password
-                        else -> null
-                    }
-                    val proxyPassArg = proxyPassword.takeIf { it.isNotEmpty() }
-                    onSave(entity, passArg, proxyPassArg)
-                    onDismiss()
-                },
-                enabled = canSave,
-                shape = CircleShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("save_host_button")
-            ) {
-                Text("Save Host", style = MaterialTheme.typography.labelLarge)
-            }
-            Spacer(Modifier.height(22.dp))
         }
     }
 }
@@ -731,39 +1185,48 @@ fun HostEditorSheet(
 private fun CollapsibleFormSection(
     title: String,
     summary: String,
+    icon: ImageVector,
     expanded: Boolean,
     onToggle: () -> Unit,
     content: @Composable () -> Unit
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(24.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Surface(
                 onClick = onToggle,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(20.dp)
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(24.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = title,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = summary,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Icon(
@@ -780,6 +1243,7 @@ private fun CollapsibleFormSection(
                         .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                     content()
                 }
             }

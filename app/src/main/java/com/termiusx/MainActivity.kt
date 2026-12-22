@@ -26,7 +26,6 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -119,7 +118,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.termiusx.data.local.ConnectionProtocol
-import com.termiusx.data.preferences.AppThemeMode
 import com.termiusx.data.preferences.HardwareKeyAction
 import com.termiusx.data.preferences.ShakeAction
 import com.termiusx.ssh.SshConfigParser
@@ -167,14 +165,8 @@ class MainActivity : FragmentActivity() {
             val viewModel: TermiVaultViewModel = viewModel()
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             val incomingIntent by latestIntent.collectAsStateWithLifecycle()
-            val systemDark = isSystemInDarkTheme()
-            val effectiveDark = when (prefs.appThemeMode) {
-                AppThemeMode.DARK -> true
-                AppThemeMode.LIGHT -> false
-                AppThemeMode.SYSTEM -> systemDark
-            }
             var terminalDarkBarOverride by remember { mutableStateOf<Boolean?>(null) }
-            val resolvedDarkBars = terminalDarkBarOverride ?: effectiveDark
+            val resolvedDarkBars = terminalDarkBarOverride ?: true
 
             LaunchedEffect(resolvedDarkBars) {
                 val style = if (resolvedDarkBars) {
@@ -186,7 +178,6 @@ class MainActivity : FragmentActivity() {
             }
 
             TermiVaultTheme(
-                themeMode = prefs.appThemeMode,
                 dynamicColor = prefs.dynamicColorEnabled
             ) {
                 val deviceSupportsAuth = remember {
@@ -846,6 +837,8 @@ private fun TermiVaultAppRoot(
                                             DestinationIcon(
                                                 dest = dest,
                                                 selected = selected,
+                                                terminalTabs = terminalTabs,
+                                                hosts = hosts,
                                                 activeTab = activeTermTab,
                                                 activeHostIconStyle = activeHostIconStyle
                                             )
@@ -924,6 +917,8 @@ private fun TermiVaultAppRoot(
                                                 DestinationIcon(
                                                     dest = dest,
                                                     selected = selected,
+                                                    terminalTabs = terminalTabs,
+                                                    hosts = hosts,
                                                     activeTab = activeTermTab,
                                                     activeHostIconStyle = activeHostIconStyle
                                                 )
@@ -1213,6 +1208,8 @@ private fun MainBodyContent(
 private fun DestinationIcon(
     dest: MainDestination,
     selected: Boolean,
+    terminalTabs: List<TerminalTabState>,
+    hosts: List<com.termiusx.data.local.HostEntity>,
     activeTab: TerminalTabState?,
     activeHostIconStyle: HostIconStyle
 ) {
@@ -1226,7 +1223,57 @@ private fun DestinationIcon(
             )
         }
         MainDestination.CONNECTIONS -> {
-            if (activeTab != null) {
+            if (terminalTabs.size >= 2) {
+                val secondTab = terminalTabs.lastOrNull { it.id != activeTab?.id } ?: terminalTabs[1]
+                val secondStyle = HostIconStyle.fromId(hosts.firstOrNull { it.id == secondTab.hostId }?.osIcon)
+                val firstBorder = when (activeTab?.status) {
+                    SessionStatus.CONNECTED -> extras.statusConnected
+                    SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
+                    SessionStatus.ERROR -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                }
+                val secondBorder = when (secondTab.status) {
+                    SessionStatus.CONNECTED -> extras.statusConnected
+                    SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
+                    SessionStatus.ERROR -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy((-4).dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                            .border(1.4.dp, firstBorder, RoundedCornerShape(6.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = activeHostIconStyle.icon,
+                            contentDescription = dest.label,
+                            tint = firstBorder,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                            .border(1.4.dp, secondBorder, RoundedCornerShape(6.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = secondStyle.icon,
+                            contentDescription = null,
+                            tint = secondBorder,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            } else if (activeTab != null) {
                 val borderColor = when (activeTab.status) {
                     SessionStatus.CONNECTED -> extras.statusConnected
                     SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting

@@ -107,8 +107,8 @@ class TerminalSurfaceView(context: Context) : View(context) {
 
     private val density: Float = resources.displayMetrics.density
     private val scaledDensity: Float = resources.displayMetrics.scaledDensity
-    private val padH: Float = 8f * density
-    private val padV: Float = 4f * density
+    private val padH: Float = 10f * density
+    private val padV: Float = 6f * density
 
     private var baseTypeface: Typeface = Typeface.MONOSPACE
     private var boldTypeface: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)

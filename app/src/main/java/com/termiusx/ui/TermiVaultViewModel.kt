@@ -15,7 +15,6 @@ import com.termiusx.data.local.PortForwardEntity
 import com.termiusx.data.local.RecentConnectionEntity
 import com.termiusx.data.local.SessionLogEntity
 import com.termiusx.data.local.SnippetEntity
-import com.termiusx.data.preferences.AppThemeMode
 import com.termiusx.data.preferences.CursorStyle
 import com.termiusx.data.preferences.HardwareKeyAction
 import com.termiusx.data.preferences.HostSortMode
@@ -344,6 +343,7 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     fun saveHost(host: HostEntity, rawPassword: String?, rawProxyPassword: String?) {
         viewModelScope.launch {
             repository.saveHost(host, rawPassword, rawProxyPassword)
+            sessionManager.refreshHostForTabs(host)
             _statusMessage.value = "Host '${host.label.ifBlank { host.address }}' saved"
         }
     }
@@ -670,7 +670,6 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     // --- Preferences Updates ---
     fun completeOnboarding() = viewModelScope.launch { prefsRepository.setOnboardingCompleted(true) }
     fun replayOnboarding() = viewModelScope.launch { prefsRepository.setOnboardingCompleted(false) }
-    fun setAppThemeMode(mode: AppThemeMode) = viewModelScope.launch { prefsRepository.updateAppThemeMode(mode) }
     fun setDynamicColor(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateDynamicColor(enabled) }
     fun setDefaultTheme(themeId: String) = viewModelScope.launch { prefsRepository.updateTheme(themeId) }
     fun setTerminalFont(fontId: String) = viewModelScope.launch { prefsRepository.updateTerminalFont(fontId) }

@@ -48,7 +48,6 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.OpenWith
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.Pinch
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -106,7 +105,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termiusx.BuildConfig
 import com.termiusx.R
-import com.termiusx.data.preferences.AppThemeMode
 import com.termiusx.data.preferences.HardwareKeyAction
 import com.termiusx.data.preferences.ShakeAction
 import com.termiusx.data.preferences.UserPreferences
@@ -114,7 +112,6 @@ import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.components.ConfirmDestructiveDialog
 import com.termiusx.ui.components.ExpressiveIconMedallion
 import com.termiusx.ui.components.SectionHeading
-import com.termiusx.ui.components.SegmentedPillBar
 import com.termiusx.ui.components.TerminalAppearanceSheet
 import com.termiusx.ui.components.expressiveGroupShape
 import com.termiusx.ui.theme.JetBrainsMonoFamily
@@ -205,7 +202,6 @@ fun SettingsScreen(
                 appName = appName,
                 activeSessionCount = activeSessionCount,
                 deviceSupportsBiometric = deviceSupportsBiometric,
-                onThemeModeChange = { viewModel.setAppThemeMode(it) },
                 onDynamicColorChange = { viewModel.setDynamicColor(it) },
                 onOpenColorSchemes = { appearanceSheetTab = 0 },
                 onOpenTypography = { appearanceSheetTab = 1 },
@@ -375,7 +371,6 @@ private fun MainSettingsDirectory(
     appName: String,
     activeSessionCount: Int,
     deviceSupportsBiometric: Boolean,
-    onThemeModeChange: (AppThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onOpenColorSchemes: () -> Unit,
     onOpenTypography: () -> Unit,
@@ -435,71 +430,22 @@ private fun MainSettingsDirectory(
 
             Spacer(Modifier.height(20.dp))
 
-            // 1. APPEARANCE
-            SectionHeading("Appearance", modifier = Modifier.padding(bottom = 8.dp))
-            val appearanceCount = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 2 else 1
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = expressiveGroupShape(0, appearanceCount)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            ExpressiveIconMedallion(
-                                icon = Icons.Filled.Palette,
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                size = 40.dp,
-                                iconSize = 20.dp,
-                                shape = CircleShape
-                            )
-                            Column {
-                                Text(
-                                    text = "App Theme",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Interface color mode",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        SegmentedPillBar(
-                            items = AppThemeMode.entries.map { it.label },
-                            selectedIndex = AppThemeMode.entries.indexOf(prefs.appThemeMode).coerceAtLeast(0),
-                            onSelect = { idx -> onThemeModeChange(AppThemeMode.entries[idx]) },
-                            testTagPrefix = "chip_theme"
-                        )
-                    }
-                }
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    SettingsToggleRow(
-                        index = 1,
-                        count = appearanceCount,
-                        icon = Icons.Filled.ColorLens,
-                        iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        title = "Dynamic Color",
-                        subtitle = "Match Material You accents to your wallpaper",
-                        checked = prefs.dynamicColorEnabled,
-                        onCheckedChange = onDynamicColorChange
-                    )
-                }
+            // 1. APPEARANCE (Dynamic Color on Android 12+)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                SectionHeading("Appearance", modifier = Modifier.padding(bottom = 8.dp))
+                SettingsToggleRow(
+                    index = 0,
+                    count = 1,
+                    icon = Icons.Filled.ColorLens,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    title = "Dynamic Color",
+                    subtitle = "Match Material You dark accents to your wallpaper",
+                    checked = prefs.dynamicColorEnabled,
+                    onCheckedChange = onDynamicColorChange
+                )
+                Spacer(Modifier.height(22.dp))
             }
-
-            Spacer(Modifier.height(22.dp))
 
             // 2. TERMINAL
             SectionHeading("Terminal", modifier = Modifier.padding(bottom = 8.dp))

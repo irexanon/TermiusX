@@ -88,9 +88,10 @@ jobs:
           path: release-artifacts/TermiusX-release.apk
 
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
-          name: TermiusX Release ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
+          tag_name: ${{ github.ref_name }}
+          name: TermiusX Release ${{ github.ref_name }}
           files: release-artifacts/TermiusX-release.apk
           generate_release_notes: true

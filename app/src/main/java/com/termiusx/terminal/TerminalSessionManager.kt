@@ -82,6 +82,7 @@ data class TerminalTabState(
     val isRecordingLog: Boolean,
     val currentWorkingDir: String = "",
     val errorMessage: String? = null,
+    val connectionSteps: List<String> = emptyList(),
     val connectedAt: Long = System.currentTimeMillis()
 )
 
@@ -485,7 +486,10 @@ class TerminalSessionManager(
             status = SessionStatus.CONNECTING,
             themeId = host.themeId.ifBlank { defaultThemeId },
             fontSizeSp = host.fontSizeSp,
-            isRecordingLog = autoRecordLog
+            isRecordingLog = autoRecordLog,
+            connectionSteps = listOf(
+                "Starting a new connection to: \"${host.username.ifBlank { "root" }}@${host.address}\" port \"${host.port ?: protocol.defaultPort}\""
+            )
         )
         val runtime = createRuntime(tabId, host.id.takeIf { it > 0 }, host)
         runtimes[tabId] = runtime
@@ -518,11 +522,17 @@ class TerminalSessionManager(
         try {
             val resolved = repository.resolveHostConfig(host, defaultThemeId)
             runtime.resolvedConfig = resolved
+            val initialSteps = listOf(
+                "Starting a new connection to: \"${resolved.effectiveUsername}@${host.address}\" port \"${resolved.effectivePort}\"",
+                "Starting address resolution of \"${host.address}\""
+            )
             _terminalTabs.update { list ->
                 list.map {
                     if (it.id == tabId) it.copy(
+                        title = host.label.ifBlank { host.address },
                         subtitle = "${resolved.effectiveUsername}@${host.address}:${resolved.effectivePort}",
-                        themeId = resolved.effectiveThemeId
+                        themeId = resolved.effectiveThemeId,
+                        connectionSteps = if (resilientAttempt == 0) initialSteps else it.connectionSteps
                     ) else it
                 }
             }
@@ -534,15 +544,18 @@ class TerminalSessionManager(
             val snap = runtime.emulator.snapshot.value
             val transport = when (resolved.protocol) {
                 ConnectionProtocol.TELNET -> {
-                    runtime.emulator.feedLocalText("Connecting via Telnet to ${host.address}:${resolved.effectivePort}...\n")
+                    appendConnectionStep(tabId, "Opening Telnet socket to ${host.address}:${resolved.effectivePort}...")
                     SshConnectionEngine.openTelnet(host.address, resolved.effectivePort, host.connectTimeoutSec)
                 }
                 ConnectionProtocol.LOCAL -> SshConnectionEngine.openLocalShell(appContext, defaultTerminalType)
                 ConnectionProtocol.SSH, ConnectionProtocol.RESILIENT_SSH -> {
                     if (resilientAttempt == 0) {
-                        runtime.emulator.feedLocalText(
-                            "Connecting to ${resolved.effectiveUsername}@${host.address}:${resolved.effectivePort}...\n"
-                        )
+                        val viaMsg = if (resolved.effectiveJumpHostId != null) {
+                            "Connecting via jump host..."
+                        } else {
+                            "SSH handshake & authentication..."
+                        }
+                        appendConnectionStep(tabId, viaMsg)
                     }
                     SshConnectionEngine.openSshShell(
                         config = resolved,
@@ -581,7 +594,7 @@ class TerminalSessionManager(
                 runCatching { transport.close() }
             }
 
-            updateTabStatus(tabId, SessionStatus.CONNECTED, null)
+            updateTabStatus(tabId, SessionStatus.CONNECTED, null, clearConnectionSteps = true)
 
             // Auto-start port forwards bound to this host when SSH connects
             if (host.id > 0 && (resolved.protocol == ConnectionProtocol.SSH || resolved.protocol == ConnectionProtocol.RESILIENT_SSH)) {
@@ -623,14 +636,14 @@ class TerminalSessionManager(
                 val nextAttempt = resilientAttempt + 1
                 val backoffMs = minOf(1500L * (1 shl (resilientAttempt - 1)), 15_000L)
                 updateTabStatus(tabId, SessionStatus.RECONNECTING, "Retrying ($nextAttempt/5)...")
-                runtime.emulator.feedLocalText("\r\n\u001B[33m[Reconnect failed: $msg — retry $nextAttempt/5 in ${backoffMs / 1000}s]\u001B[0m\r\n")
+                appendConnectionStep(tabId, "Reconnect attempt $nextAttempt/5 in ${backoffMs / 1000}s: $msg")
                 delay(backoffMs)
                 if (runtimes.containsKey(tabId)) {
                     connectHostIntoRuntime(tabId, runtime, host, defaultThemeId, resilientAttempt = nextAttempt)
                 }
             } else {
+                appendConnectionStep(tabId, "Connection failed: $msg")
                 updateTabStatus(tabId, SessionStatus.ERROR, msg)
-                runtime.emulator.feedLocalText("\r\n\u001B[31m[Connection Error: $msg]\u001B[0m\r\n")
             }
         }
     }
@@ -934,6 +947,26 @@ class TerminalSessionManager(
         }
     }
 
+    fun refreshHostForTabs(updatedHost: HostEntity) {
+        if (updatedHost.id <= 0) return
+        runtimes.values.forEach { rt ->
+            if (rt.hostId == updatedHost.id) {
+                rt.sourceHost = updatedHost
+                rt.resolvedConfig = null
+            }
+        }
+        _terminalTabs.update { list ->
+            list.map { tab ->
+                if (tab.hostId == updatedHost.id) {
+                    tab.copy(
+                        title = updatedHost.label.ifBlank { updatedHost.address },
+                        subtitle = "${updatedHost.username.ifBlank { "root" }}@${updatedHost.address}"
+                    )
+                } else tab
+            }
+        }
+    }
+
     fun reconnectTerminalTab(tabId: String, fallbackThemeId: String) {
         val tab = _terminalTabs.value.firstOrNull { it.id == tabId } ?: return
         val runtime = runtimes[tabId] ?: return
@@ -950,7 +983,7 @@ class TerminalSessionManager(
                     }
                     runtime.transport = transport
                     runtime.startWriter(scope) { runCatching { transport.close() } }
-                    updateTabStatus(tabId, SessionStatus.CONNECTED, null)
+                    updateTabStatus(tabId, SessionStatus.CONNECTED, null, clearConnectionSteps = true)
                     runtime.emulator.feedLocalText("\r\nTermiusX Local Shell (/system/bin/sh)\n")
                     startReaderLoop(tabId, runtime, false, false, fallbackThemeId)
                 } catch (c: CancellationException) {
@@ -960,10 +993,12 @@ class TerminalSessionManager(
                 }
             }
         } else {
-            val host = runtime.resolvedConfig?.host ?: runtime.sourceHost ?: return
-            updateTabStatus(tabId, SessionStatus.CONNECTING, null)
+            val host = runtime.sourceHost ?: runtime.resolvedConfig?.host ?: return
+            updateTabStatus(tabId, SessionStatus.CONNECTING, null, clearConnectionSteps = true)
             runtime.connectJob = scope.launch {
-                connectHostIntoRuntime(tabId, runtime, host, fallbackThemeId)
+                val freshHost = if (host.id > 0) repository.getHostById(host.id) ?: host else host
+                runtime.sourceHost = freshHost
+                connectHostIntoRuntime(tabId, runtime, freshHost, fallbackThemeId)
             }
         }
     }
@@ -1619,9 +1654,31 @@ class TerminalSessionManager(
         _transfers.update { list -> list.map { if (it.id == id) transform(it) else it } }
     }
 
-    private fun updateTabStatus(tabId: String, status: SessionStatus, error: String?) {
+    private fun appendConnectionStep(tabId: String, step: String) {
         _terminalTabs.update { list ->
-            list.map { if (it.id == tabId) it.copy(status = status, errorMessage = error) else it }
+            list.map {
+                if (it.id == tabId) it.copy(connectionSteps = (it.connectionSteps + step).takeLast(6))
+                else it
+            }
+        }
+    }
+
+    private fun updateTabStatus(
+        tabId: String,
+        status: SessionStatus,
+        error: String?,
+        clearConnectionSteps: Boolean = false
+    ) {
+        _terminalTabs.update { list ->
+            list.map {
+                if (it.id == tabId) {
+                    it.copy(
+                        status = status,
+                        errorMessage = error,
+                        connectionSteps = if (clearConnectionSteps) emptyList() else it.connectionSteps
+                    )
+                } else it
+            }
         }
         syncForegroundService()
     }

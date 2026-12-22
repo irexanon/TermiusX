@@ -22,12 +22,6 @@ enum class CursorStyle(val label: String) {
     BAR("Vertical Bar")
 }
 
-enum class AppThemeMode(val label: String) {
-    DARK("Dark"),
-    LIGHT("Light"),
-    SYSTEM("System")
-}
-
 enum class HardwareKeyAction(val label: String) {
     NONE("Disabled"),
     FONT_UP("Increase font size"),
@@ -67,7 +61,6 @@ enum class HostSortMode(val label: String) {
 
 data class UserPreferences(
     val hasCompletedOnboarding: Boolean = false,
-    val appThemeMode: AppThemeMode = AppThemeMode.DARK,
     val dynamicColorEnabled: Boolean = false,
     val defaultThemeId: String = "termius_dark",
     val terminalFontId: String = TerminalFontOption.JETBRAINS_MONO.id,
@@ -108,7 +101,6 @@ data class UserPreferences(
 class UserPreferencesRepository(private val context: Context) {
     private object Keys {
         val ONBOARDING_DONE = booleanPreferencesKey("has_completed_onboarding")
-        val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color_enabled")
         val DEFAULT_THEME = stringPreferencesKey("default_theme_id")
         val TERMINAL_FONT_ID = stringPreferencesKey("terminal_font_id")
@@ -149,9 +141,6 @@ class UserPreferencesRepository(private val context: Context) {
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
         UserPreferences(
             hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false,
-            appThemeMode = prefs[Keys.APP_THEME_MODE]?.let {
-                runCatching { AppThemeMode.valueOf(it) }.getOrNull()
-            } ?: AppThemeMode.DARK,
             dynamicColorEnabled = prefs[Keys.DYNAMIC_COLOR] ?: false,
             defaultThemeId = prefs[Keys.DEFAULT_THEME] ?: "termius_dark",
             terminalFontId = prefs[Keys.TERMINAL_FONT_ID] ?: TerminalFontOption.JETBRAINS_MONO.id,
@@ -201,7 +190,6 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) = context.dataStore.edit { it[Keys.ONBOARDING_DONE] = completed }
-    suspend fun updateAppThemeMode(mode: AppThemeMode) = context.dataStore.edit { it[Keys.APP_THEME_MODE] = mode.name }
     suspend fun updateDynamicColor(enabled: Boolean) = context.dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
     suspend fun updateTheme(themeId: String) = context.dataStore.edit { it[Keys.DEFAULT_THEME] = themeId }
     suspend fun updateTerminalFont(fontId: String) = context.dataStore.edit { it[Keys.TERMINAL_FONT_ID] = fontId }

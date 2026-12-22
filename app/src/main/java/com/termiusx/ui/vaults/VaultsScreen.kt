@@ -637,6 +637,13 @@ fun VaultsScreen(
                             viewModel.connectHost(host, forceNewTab = true)
                             onOpenTerminalWorkspace()
                         },
+                        onSelectActiveTab = { tabId ->
+                            viewModel.sessionManager.selectTerminalTab(tabId)
+                            onOpenTerminalWorkspace()
+                        },
+                        onCloseActiveTab = { tabId ->
+                            viewModel.sessionManager.closeTerminalTab(tabId)
+                        },
                         onOpenSftp = { host ->
                             viewModel.openSftpForHost(host)
                             onOpenSftpWorkspace()
@@ -937,6 +944,8 @@ private fun HostsSection(
     onEditGroup: (HostGroupEntity) -> Unit,
     onConnectHost: (HostEntity) -> Unit,
     onConnectNewTab: (HostEntity) -> Unit,
+    onSelectActiveTab: (String) -> Unit,
+    onCloseActiveTab: (String) -> Unit,
     onOpenSftp: (HostEntity) -> Unit,
     onEditHost: (HostEntity) -> Unit,
     onDuplicateHost: (HostEntity) -> Unit,
@@ -945,15 +954,21 @@ private fun HostsSection(
     onInspectHost: (HostEntity) -> Unit,
     onNewHost: () -> Unit
 ) {
-    val activeHostStatusMap = remember(activeTerminalTabs) {
-        buildMap<Long, SessionStatus> {
-            activeTerminalTabs.forEach { tab ->
-                val hid = tab.hostId ?: return@forEach
-                val prev = this[hid]
-                if (prev == null || tab.status == SessionStatus.CONNECTED) {
-                    this[hid] = tab.status
-                }
+    val activeTabsByHostId = remember(activeTerminalTabs) {
+        activeTerminalTabs
+            .filter {
+                it.hostId != null && (
+                    it.status == SessionStatus.CONNECTED ||
+                        it.status == SessionStatus.CONNECTING ||
+                        it.status == SessionStatus.RECONNECTING
+                    )
             }
+            .groupBy { it.hostId!! }
+    }
+    val activeHostStatusMap = remember(activeTabsByHostId) {
+        activeTabsByHostId.mapValues { (_, list) ->
+            if (list.any { it.status == SessionStatus.CONNECTED }) SessionStatus.CONNECTED
+            else list.first().status
         }
     }
 
@@ -1048,6 +1063,7 @@ private fun HostsSection(
                                                 pair = pair,
                                                 groupMap = groupMap,
                                                 activeHostStatusMap = activeHostStatusMap,
+                                                activeTabsByHostId = activeTabsByHostId,
                                                 isExpandedScreen = isExpandedScreen,
                                                 inspectedHost = inspectedHost,
                                                 bulkSelectMode = bulkSelectMode,
@@ -1059,6 +1075,8 @@ private fun HostsSection(
                                                 },
                                                 onConnect = onConnectHost,
                                                 onConnectNewTab = onConnectNewTab,
+                                                onSelectActiveTab = onSelectActiveTab,
+                                                onCloseActiveTab = onCloseActiveTab,
                                                 onSftp = onOpenSftp,
                                                 onEdit = onEditHost,
                                                 onDuplicate = onDuplicateHost,
@@ -1074,6 +1092,7 @@ private fun HostsSection(
                                                 host = host,
                                                 parentGroup = group,
                                                 liveStatus = activeHostStatusMap[host.id],
+                                                activeTabs = activeTabsByHostId[host.id].orEmpty(),
                                                 index = idx + 1,
                                                 count = children.size + 1,
                                                 isSelected = if (bulkSelectMode) host.id in selectedBulkIds else (isExpandedScreen && inspectedHost?.id == host.id),
@@ -1085,6 +1104,8 @@ private fun HostsSection(
                                                 },
                                                 onConnect = { onConnectHost(host) },
                                                 onConnectNewTab = { onConnectNewTab(host) },
+                                                onSelectActiveTab = onSelectActiveTab,
+                                                onCloseActiveTab = onCloseActiveTab,
                                                 onSftp = { onOpenSftp(host) },
                                                 onEdit = { onEditHost(host) },
                                                 onDuplicate = { onDuplicateHost(host) },
@@ -1172,6 +1193,7 @@ private fun HostsSection(
                                 pair = pair,
                                 groupMap = groupMap,
                                 activeHostStatusMap = activeHostStatusMap,
+                                activeTabsByHostId = activeTabsByHostId,
                                 isExpandedScreen = isExpandedScreen,
                                 inspectedHost = inspectedHost,
                                 bulkSelectMode = bulkSelectMode,
@@ -1183,6 +1205,8 @@ private fun HostsSection(
                                 },
                                 onConnect = onConnectHost,
                                 onConnectNewTab = onConnectNewTab,
+                                onSelectActiveTab = onSelectActiveTab,
+                                onCloseActiveTab = onCloseActiveTab,
                                 onSftp = onOpenSftp,
                                 onEdit = onEditHost,
                                 onDuplicate = onDuplicateHost,
@@ -1198,6 +1222,7 @@ private fun HostsSection(
                                 host = host,
                                 parentGroup = groupMap[host.groupId],
                                 liveStatus = activeHostStatusMap[host.id],
+                                activeTabs = activeTabsByHostId[host.id].orEmpty(),
                                 index = idx,
                                 count = ungroupedHosts.size,
                                 isSelected = if (bulkSelectMode) host.id in selectedBulkIds else (isExpandedScreen && inspectedHost?.id == host.id),
@@ -1209,6 +1234,8 @@ private fun HostsSection(
                                 },
                                 onConnect = { onConnectHost(host) },
                                 onConnectNewTab = { onConnectNewTab(host) },
+                                onSelectActiveTab = onSelectActiveTab,
+                                onCloseActiveTab = onCloseActiveTab,
                                 onSftp = { onOpenSftp(host) },
                                 onEdit = { onEditHost(host) },
                                 onDuplicate = { onDuplicateHost(host) },
@@ -1370,6 +1397,7 @@ private fun HostGridRow(
     pair: List<HostEntity>,
     groupMap: Map<Long, HostGroupEntity>,
     activeHostStatusMap: Map<Long, SessionStatus>,
+    activeTabsByHostId: Map<Long, List<TerminalTabState>>,
     isExpandedScreen: Boolean,
     inspectedHost: HostEntity?,
     bulkSelectMode: Boolean,
@@ -1377,6 +1405,8 @@ private fun HostGridRow(
     onTap: (HostEntity) -> Unit,
     onConnect: (HostEntity) -> Unit,
     onConnectNewTab: (HostEntity) -> Unit,
+    onSelectActiveTab: (String) -> Unit,
+    onCloseActiveTab: (String) -> Unit,
     onSftp: (HostEntity) -> Unit,
     onEdit: (HostEntity) -> Unit,
     onDuplicate: (HostEntity) -> Unit,
@@ -1393,11 +1423,14 @@ private fun HostGridRow(
                     host = host,
                     parentGroup = groupMap[host.groupId],
                     liveStatus = activeHostStatusMap[host.id],
+                    activeTabs = activeTabsByHostId[host.id].orEmpty(),
                     isSelected = if (bulkSelectMode) host.id in selectedBulkIds else (isExpandedScreen && inspectedHost?.id == host.id),
                     bulkSelectMode = bulkSelectMode,
                     onTap = { onTap(host) },
                     onConnect = { onConnect(host) },
                     onConnectNewTab = { onConnectNewTab(host) },
+                    onSelectActiveTab = onSelectActiveTab,
+                    onCloseActiveTab = onCloseActiveTab,
                     onSftp = { onSftp(host) },
                     onEdit = { onEdit(host) },
                     onDuplicate = { onDuplicate(host) },
@@ -1417,11 +1450,14 @@ private fun HostGridCard(
     host: HostEntity,
     parentGroup: HostGroupEntity?,
     liveStatus: SessionStatus?,
+    activeTabs: List<TerminalTabState>,
     isSelected: Boolean,
     bulkSelectMode: Boolean,
     onTap: () -> Unit,
     onConnect: () -> Unit,
     onConnectNewTab: () -> Unit,
+    onSelectActiveTab: (String) -> Unit,
+    onCloseActiveTab: (String) -> Unit,
     onSftp: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
@@ -1429,11 +1465,12 @@ private fun HostGridCard(
     onDelete: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    var windowsMenuOpen by remember { mutableStateOf(false) }
     val protocol = runCatching { ConnectionProtocol.valueOf(host.protocol) }.getOrDefault(ConnectionProtocol.SSH)
     val badge = HostIconStyle.fromId(host.osIcon)
     val customAccent = remember(host.customColorHex) { parseCustomAccentColor(host.customColorHex) }
     val extras = TermiVaultThemeExtras
-    val isLive = liveStatus == SessionStatus.CONNECTED || liveStatus == SessionStatus.CONNECTING || liveStatus == SessionStatus.RECONNECTING
+    val isLive = activeTabs.isNotEmpty()
     val liveDotColor = when (liveStatus) {
         SessionStatus.CONNECTED -> extras.statusConnected
         SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
@@ -1494,7 +1531,25 @@ private fun HostGridCard(
                     )
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (host.isFavorite) {
+                        if (activeTabs.isNotEmpty()) {
+                            Box {
+                                ActiveWindowCountButton(
+                                    count = activeTabs.size,
+                                    accentColor = extras.statusConnected,
+                                    onClick = { windowsMenuOpen = true },
+                                    modifier = Modifier.testTag("host_active_count_${host.id}")
+                                )
+                                ActiveHostWindowsMenu(
+                                    expanded = windowsMenuOpen,
+                                    hostLabel = host.label.ifBlank { host.address },
+                                    activeTabs = activeTabs,
+                                    onDismiss = { windowsMenuOpen = false },
+                                    onSelectTab = onSelectActiveTab,
+                                    onCloseTab = onCloseActiveTab,
+                                    onOpenNewTab = onConnectNewTab
+                                )
+                            }
+                        } else if (host.isFavorite) {
                             Icon(
                                 Icons.Filled.Star,
                                 contentDescription = "Pinned favorite",
@@ -1540,15 +1595,14 @@ private fun HostGridCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(end = 10.dp)
             )
-            val sub = if (liveStatus == SessionStatus.CONNECTED) {
-                "Connected • $resolvedUser@${host.address}"
-            } else {
-                "$resolvedUser@${host.address}"
+            val sub = when (liveStatus) {
+                SessionStatus.CONNECTED -> "Active"
+                SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> "Connecting…"
+                else -> "${protocol.label.lowercase()}, $resolvedUser"
             }
             Text(
                 text = sub,
-                fontFamily = JetBrainsMonoFamily,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = if (liveStatus == SessionStatus.CONNECTED) extras.statusConnected else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1563,6 +1617,7 @@ private fun HostSegmentedRow(
     host: HostEntity,
     parentGroup: HostGroupEntity?,
     liveStatus: SessionStatus?,
+    activeTabs: List<TerminalTabState>,
     index: Int,
     count: Int,
     isSelected: Boolean,
@@ -1570,6 +1625,8 @@ private fun HostSegmentedRow(
     onTap: () -> Unit,
     onConnect: () -> Unit,
     onConnectNewTab: () -> Unit,
+    onSelectActiveTab: (String) -> Unit,
+    onCloseActiveTab: (String) -> Unit,
     onSftp: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
@@ -1577,11 +1634,12 @@ private fun HostSegmentedRow(
     onDelete: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    var windowsMenuOpen by remember { mutableStateOf(false) }
     val protocol = runCatching { ConnectionProtocol.valueOf(host.protocol) }.getOrDefault(ConnectionProtocol.SSH)
     val badge = HostIconStyle.fromId(host.osIcon)
     val customAccent = remember(host.customColorHex) { parseCustomAccentColor(host.customColorHex) }
     val extras = TermiVaultThemeExtras
-    val isLive = liveStatus == SessionStatus.CONNECTED || liveStatus == SessionStatus.CONNECTING || liveStatus == SessionStatus.RECONNECTING
+    val isLive = activeTabs.isNotEmpty()
     val liveDotColor = when (liveStatus) {
         SessionStatus.CONNECTED -> extras.statusConnected
         SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
@@ -1620,7 +1678,7 @@ private fun HostSegmentedRow(
                     contentColor = customAccent ?: badge.tintFor(extras.isDark),
                     size = 46.dp,
                     iconSize = 23.dp,
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(14.dp)
                 )
                 if (liveDotColor != null) {
                     Box(
@@ -1650,13 +1708,6 @@ private fun HostSegmentedRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (liveStatus == SessionStatus.CONNECTED) {
-                        StatusPillBadge(
-                            label = "Live",
-                            containerColor = extras.statusConnected.copy(alpha = 0.16f),
-                            contentColor = extras.statusConnected
-                        )
-                    }
                     if (host.isFavorite) {
                         Icon(
                             Icons.Filled.Star,
@@ -1674,17 +1725,44 @@ private fun HostSegmentedRow(
                         )
                     }
                 }
-                val sub = "$resolvedUser@${host.address}:$resolvedPort"
+                val sub = when (liveStatus) {
+                    SessionStatus.CONNECTED -> "Active"
+                    SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> "Connecting…"
+                    else -> buildString {
+                        append(protocol.label.lowercase())
+                        append(", ")
+                        append(resolvedUser)
+                        if (resolvedPort != protocol.defaultPort) append(":$resolvedPort")
+                    }
+                }
                 Text(
                     sub,
-                    fontFamily = JetBrainsMonoFamily,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (liveStatus == SessionStatus.CONNECTED) extras.statusConnected else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             if (!bulkSelectMode) {
+                if (activeTabs.isNotEmpty()) {
+                    Box {
+                        ActiveWindowCountButton(
+                            count = activeTabs.size,
+                            accentColor = if (liveStatus == SessionStatus.CONNECTED) extras.statusConnected else MaterialTheme.colorScheme.onSurface,
+                            onClick = { windowsMenuOpen = true },
+                            modifier = Modifier.testTag("host_active_count_${host.id}")
+                        )
+                        ActiveHostWindowsMenu(
+                            expanded = windowsMenuOpen,
+                            hostLabel = host.label.ifBlank { host.address },
+                            activeTabs = activeTabs,
+                            onDismiss = { windowsMenuOpen = false },
+                            onSelectTab = onSelectActiveTab,
+                            onCloseTab = onCloseActiveTab,
+                            onOpenNewTab = onConnectNewTab
+                        )
+                    }
+                }
                 Box {
                     IconButton(onClick = { menuOpen = true }) {
                         Icon(
@@ -1709,6 +1787,127 @@ private fun HostSegmentedRow(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ActiveWindowCountButton(
+    count: Int,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Icon(
+                imageVector = Icons.Filled.ArrowDropDown,
+                contentDescription = "$count active terminal window${if (count == 1) "" else "s"}",
+                tint = accentColor,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveHostWindowsMenu(
+    expanded: Boolean,
+    hostLabel: String,
+    activeTabs: List<TerminalTabState>,
+    onDismiss: () -> Unit,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onOpenNewTab: () -> Unit
+) {
+    val extras = TermiVaultThemeExtras
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        activeTabs.forEachIndexed { idx, tab ->
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(
+                            text = "Window ${idx + 1} • ${tab.title}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val detail = tab.currentWorkingDir.ifBlank { tab.status.label }
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (tab.status == SessionStatus.CONNECTED) extras.statusConnected else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Terminal,
+                        contentDescription = null,
+                        tint = if (tab.status == SessionStatus.CONNECTED) extras.statusConnected else extras.statusConnecting
+                    )
+                },
+                trailingIcon = {
+                    IconButton(onClick = {
+                        onCloseTab(tab.id)
+                        if (activeTabs.size <= 1) onDismiss()
+                    }) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close window ${idx + 1}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                },
+                onClick = {
+                    onDismiss()
+                    onSelectTab(tab.id)
+                }
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        DropdownMenuItem(
+            text = { Text("New Terminal Window", fontWeight = FontWeight.SemiBold) },
+            leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            onClick = {
+                onDismiss()
+                onOpenNewTab()
+            }
+        )
+        if (activeTabs.size > 1) {
+            DropdownMenuItem(
+                text = { Text("Close All (${activeTabs.size})", color = MaterialTheme.colorScheme.error) },
+                leadingIcon = { Icon(Icons.Filled.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                onClick = {
+                    onDismiss()
+                    activeTabs.forEach { onCloseTab(it.id) }
+                }
+            )
         }
     }
 }

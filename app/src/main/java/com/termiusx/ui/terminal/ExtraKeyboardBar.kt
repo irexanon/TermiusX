@@ -201,11 +201,11 @@ fun ExtraKeyboardBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .height(48.dp)
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 enabledGroups.forEachIndexed { groupIdx, group ->
                     if (groupIdx > 0) {
@@ -419,13 +419,13 @@ private fun FlushKeyItem(
                 role = Role.Button,
                 onClick = onClick
             )
-            .padding(horizontal = 9.dp, vertical = 8.dp),
+            .padding(horizontal = 5.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             fontFamily = fontFamily,
-            fontSize = 13.sp,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = keyFg,
             maxLines = 1
@@ -472,17 +472,17 @@ private fun FlushModifierKeyItem(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 9.dp, vertical = 8.dp),
+            .padding(horizontal = 5.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Text(
                 text = label,
                 fontFamily = fontFamily,
-                fontSize = 13.sp,
+                fontSize = 12.5.sp,
                 fontWeight = if (state.isActive) FontWeight.Bold else FontWeight.SemiBold,
                 color = fg,
                 maxLines = 1
@@ -541,14 +541,14 @@ private fun FlushRepeatIconKey(
                     }
                 )
             }
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 4.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = tint,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(17.dp)
         )
     }
 }
