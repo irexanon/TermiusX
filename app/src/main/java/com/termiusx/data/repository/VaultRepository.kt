@@ -390,15 +390,16 @@ class VaultRepository(private val db: AppDatabase) {
         val groupIdMap = mutableMapOf<Long, Long>()
         payload.groups.forEach { g ->
             val match = existingGroups.firstOrNull { it.name.equals(g.name, ignoreCase = true) }
-            val id = match?.id ?: groupDao.upsert(g.copy(id = 0, parentGroupId = null))
+            val id = match?.id ?: groupDao.upsert(
+                g.copy(
+                    id = 0,
+                    parentGroupId = null,
+                    defaultKeychainId = null,
+                    defaultJumpHostId = null,
+                    defaultStartupSnippetId = null
+                )
+            )
             groupIdMap[g.id] = id
-        }
-        payload.groups.forEach { g ->
-            val mappedParent = g.parentGroupId?.let { groupIdMap[it] }
-            if (mappedParent != null) {
-                val mappedId = groupIdMap[g.id] ?: return@forEach
-                groupDao.upsert(g.copy(id = mappedId, parentGroupId = mappedParent))
-            }
         }
 
         val keychainIdMap = mutableMapOf<Long, Long>()
@@ -471,6 +472,25 @@ class VaultRepository(private val db: AppDatabase) {
                 hostDao.getById(mappedId)?.let { stored ->
                     hostDao.upsert(stored.copy(jumpHostId = mappedJump))
                 }
+            }
+        }
+        // Second pass for groups: remap parentGroupId and default keychain/jump/snippet references
+        payload.groups.forEach { g ->
+            val mappedId = groupIdMap[g.id] ?: return@forEach
+            val mappedParent = g.parentGroupId?.let { groupIdMap[it] }
+            val mappedKeychain = g.defaultKeychainId?.let { keychainIdMap[it] }
+            val mappedJump = g.defaultJumpHostId?.let { hostIdMap[it] }
+            val mappedSnippet = g.defaultStartupSnippetId?.let { snippetIdMap[it] }
+            if (mappedParent != null || mappedKeychain != null || mappedJump != null || mappedSnippet != null) {
+                groupDao.upsert(
+                    g.copy(
+                        id = mappedId,
+                        parentGroupId = mappedParent,
+                        defaultKeychainId = mappedKeychain,
+                        defaultJumpHostId = mappedJump,
+                        defaultStartupSnippetId = mappedSnippet
+                    )
+                )
             }
         }
 

@@ -14,41 +14,24 @@ data class ParsedTargetSpec(
 object SshConfigParser {
     private val variableRegex = Regex("""\{\{\s*([A-Za-z0-9_.\-]+)\s*\}\}""")
 
+    private data class ConfigBlock(
+        val aliases: List<String>,
+        var hostName: String = "",
+        var user: String = "",
+        var port: Int? = null,
+        var forwardAgent: Boolean? = null,
+        var compression: Boolean? = null,
+        var keepAlive: Int? = null,
+        var timeout: Int? = null
+    )
+
     /**
-     * Parses OpenSSH ~/.ssh/config text into HostEntity entries (skips wildcard-only patterns like `*`).
+     * Parses OpenSSH ~/.ssh/config text into HostEntity entries, applying `Host *` global
+     * defaults to concrete host entries while skipping wildcard-only blocks.
      */
     fun parseSshConfig(rawConfig: String): List<HostEntity> {
-        val result = mutableListOf<HostEntity>()
-        var aliases = emptyList<String>()
-        var hostName = ""
-        var user = ""
-        var port: Int? = null
-        var forwardAgent = false
-        var compression = false
-        var keepAlive = 30
-        var timeout = 15
-
-        fun flushCurrent() {
-            val concreteAliases = aliases.filter { !it.contains('*') && !it.contains('?') && it.isNotBlank() }
-            if (concreteAliases.isEmpty()) return
-            concreteAliases.forEach { alias ->
-                val resolvedAddr = hostName.ifBlank { alias }
-                result.add(
-                    HostEntity(
-                        label = alias,
-                        address = resolvedAddr,
-                        port = port,
-                        protocol = ConnectionProtocol.SSH.name,
-                        username = user,
-                        keepAliveSeconds = keepAlive,
-                        agentForwarding = forwardAgent,
-                        compressionEnabled = compression,
-                        connectTimeoutSec = timeout,
-                        tags = "ssh-config"
-                    )
-                )
-            }
-        }
+        val blocks = mutableListOf<ConfigBlock>()
+        var current: ConfigBlock? = null
 
         rawConfig.lines().forEach { rawLine ->
             val line = rawLine.substringBefore('#').trim()
@@ -56,29 +39,51 @@ object SshConfigParser {
             val sepIdx = line.indexOfFirst { it.isWhitespace() || it == '=' }
             if (sepIdx <= 0) return@forEach
             val key = line.substring(0, sepIdx).trim().lowercase()
-            val value = line.substring(sepIdx + 1).trim().trimStart('=').trim()
+            val value = line.substring(sepIdx + 1).trim().trimStart('=').trim().trim('"')
             when (key) {
                 "host" -> {
-                    flushCurrent()
-                    aliases = value.split(Regex("\\s+")).filter { it.isNotBlank() }
-                    hostName = ""
-                    user = ""
-                    port = null
-                    forwardAgent = false
-                    compression = false
-                    keepAlive = 30
-                    timeout = 15
+                    val aliases = value.split(Regex("\\s+")).filter { it.isNotBlank() }
+                    current = ConfigBlock(aliases).also { blocks.add(it) }
                 }
-                "hostname" -> hostName = value
-                "user" -> user = value
-                "port" -> port = value.toIntOrNull()?.takeIf { it in 1..65535 }
-                "forwardagent" -> forwardAgent = value.equals("yes", true)
-                "compression" -> compression = value.equals("yes", true)
-                "serveraliveinterval" -> keepAlive = value.toIntOrNull()?.coerceIn(10, 600) ?: 30
-                "connecttimeout" -> timeout = value.toIntOrNull()?.coerceIn(5, 120) ?: 15
+                "hostname" -> current?.let { if (it.hostName.isEmpty()) it.hostName = value }
+                "user" -> current?.let { if (it.user.isEmpty()) it.user = value }
+                "port" -> current?.let { if (it.port == null) it.port = value.toIntOrNull()?.takeIf { p -> p in 1..65535 } }
+                "forwardagent" -> current?.let { if (it.forwardAgent == null) it.forwardAgent = value.equals("yes", true) }
+                "compression" -> current?.let { if (it.compression == null) it.compression = value.equals("yes", true) }
+                "serveraliveinterval" -> current?.let { if (it.keepAlive == null) it.keepAlive = value.toIntOrNull()?.coerceIn(0, 3600) }
+                "connecttimeout" -> current?.let { if (it.timeout == null) it.timeout = value.toIntOrNull()?.coerceIn(5, 120) }
             }
         }
-        flushCurrent()
+
+        val wildcardBlocks = blocks.filter { b -> b.aliases.any { it == "*" } }
+        val defaultUser = wildcardBlocks.firstNotNullOfOrNull { it.user.takeIf { u -> u.isNotBlank() } } ?: ""
+        val defaultPort = wildcardBlocks.firstNotNullOfOrNull { it.port }
+        val defaultForwardAgent = wildcardBlocks.firstNotNullOfOrNull { it.forwardAgent } ?: false
+        val defaultCompression = wildcardBlocks.firstNotNullOfOrNull { it.compression } ?: false
+        val defaultKeepAlive = wildcardBlocks.firstNotNullOfOrNull { it.keepAlive } ?: 30
+        val defaultTimeout = wildcardBlocks.firstNotNullOfOrNull { it.timeout } ?: 15
+
+        val result = mutableListOf<HostEntity>()
+        blocks.forEach { block ->
+            val concreteAliases = block.aliases.filter { !it.contains('*') && !it.contains('?') && !it.startsWith("!") && it.isNotBlank() }
+            concreteAliases.forEach { alias ->
+                val resolvedAddr = block.hostName.ifBlank { alias }
+                result.add(
+                    HostEntity(
+                        label = alias,
+                        address = resolvedAddr,
+                        port = block.port ?: defaultPort,
+                        protocol = ConnectionProtocol.SSH.name,
+                        username = block.user.ifBlank { defaultUser },
+                        keepAliveSeconds = block.keepAlive ?: defaultKeepAlive,
+                        agentForwarding = block.forwardAgent ?: defaultForwardAgent,
+                        compressionEnabled = block.compression ?: defaultCompression,
+                        connectTimeoutSec = block.timeout ?: defaultTimeout,
+                        tags = "ssh-config"
+                    )
+                )
+            }
+        }
         return result
     }
 
@@ -120,10 +125,15 @@ object SshConfigParser {
         }
 
     /**
-     * Parses CLI-style (`ssh user@host -p 2222`, `telnet host 23`) or standard `user@host:port` / `[ipv6]:port`.
+     * Parses URI strings (`ssh://user@host:2222`), CLI-style (`ssh -l user host -p 2222`,
+     * `ssh user@host -p 2222`, `telnet host 23`), or standard `user@host:port` / `[ipv6]:port`.
      */
     fun parseQuickTarget(rawSpec: String, fallbackProtocol: ConnectionProtocol): ParsedTargetSpec {
         var cleaned = rawSpec.trim()
+        if (cleaned.startsWith("ssh://", ignoreCase = true) || cleaned.startsWith("telnet://", ignoreCase = true)) {
+            runCatching { parseDeepLinkUri(Uri.parse(cleaned)) }.getOrNull()?.let { return it }
+        }
+
         var protocol = fallbackProtocol
         when {
             cleaned.startsWith("ssh ", ignoreCase = true) -> {
@@ -144,6 +154,14 @@ object SshConfigParser {
             cleaned = cleaned.removeRange(match.range).trim()
         }
 
+        // Extract optional `-l username` flag
+        var flagUser: String? = null
+        val userFlagRegex = Regex("""(?:\s|^)-l\s+([^\s]+)(?:\s|$)""")
+        userFlagRegex.find(cleaned)?.let { match ->
+            flagUser = match.groupValues[1].trim()
+            cleaned = cleaned.removeRange(match.range).trim()
+        }
+
         // Telnet `host port` space form
         if (protocol == ConnectionProtocol.TELNET && flagPort == null && cleaned.contains(' ')) {
             val parts = cleaned.split(Regex("\\s+"))
@@ -153,7 +171,7 @@ object SshConfigParser {
             }
         }
 
-        val userPart = if (cleaned.contains("@")) cleaned.substringBefore("@") else "root"
+        val userPart = if (cleaned.contains("@")) cleaned.substringBefore("@") else (flagUser ?: "root")
         val hostAndPort = if (cleaned.contains("@")) cleaned.substringAfter("@") else cleaned
         val (hostAddr, parsedPort) = when {
             hostAndPort.startsWith("[") -> {

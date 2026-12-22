@@ -8,14 +8,28 @@ import com.termiusx.data.local.AppDatabase
 import com.termiusx.data.local.ConnectionProtocol
 import com.termiusx.data.local.HostEntity
 import com.termiusx.data.local.HostGroupEntity
+import com.termiusx.data.local.KeychainEntity
+import com.termiusx.data.local.SnippetEntity
 import com.termiusx.data.repository.VaultRepository
 import com.termiusx.security.VaultCrypto
 import com.termiusx.ssh.SshConfigParser
 import com.termiusx.ssh.SshKeyAlgorithm
 import com.termiusx.ssh.SshKeyGenerator
+import com.termiusx.ssh.TelnetIacProcessor
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import androidx.compose.ui.graphics.Color
 import com.termiusx.terminal.TerminalColor
+import com.termiusx.terminal.TerminalCursorShape
 import com.termiusx.terminal.TerminalEmulator
+import com.termiusx.terminal.TerminalPoint
+import com.termiusx.terminal.TerminalSelection
+import com.termiusx.terminal.UnderlineStyle
+import com.termiusx.ui.terminal.TerminalSurfaceView
+import com.termiusx.ui.theme.TerminalThemes
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -93,6 +107,92 @@ class TermiVaultCoreTest {
     }
 
     @Test
+    fun `terminal emulator handles colon SGR, DCS consumption, DEC box drawing, REP, IRM, OSC 11 and 52, DA2, XTWINOPS, and resize pull-down`() {
+        val responses = mutableListOf<String>()
+        var copiedText: String? = null
+        val emu = TerminalEmulator(
+            initialCols = 40,
+            initialRows = 8,
+            onDeviceResponse = { responses += String(it, Charsets.UTF_8) },
+            onClipboardCopy = { copiedText = it }
+        )
+
+        // 1. ITU T.416 colon-separated SGR truecolor, 256-color, and styled underline
+        emu.feedLocalText("\u001B[38:2::10:20:30;4:3mA\u001B[38:5:196mB\u001B[0m")
+        val row0 = emu.snapshot.value.screen[0]
+        assertEquals(TerminalColor.Rgb(10, 20, 30), row0.cells[0].style.fg)
+        assertTrue(row0.cells[0].style.underline)
+        assertEquals(TerminalColor.Indexed(196), row0.cells[1].style.fg)
+
+        // 2. DCS string (tmux/neovim XTGETTCAP) must be silently consumed without polluting screen
+        emu.feedLocalText("\u001BP+q544e\u001B\\OK")
+        assertEquals("ABOK", emu.snapshot.value.screen[0].plainText())
+
+        // 3. DEC Special Graphics box-drawing charset (ESC ( 0 ... ESC ( B)
+        emu.feedLocalText("\n\u001B(0lqqk\u001B(B")
+        assertEquals("┌──┐", emu.snapshot.value.screen[1].plainText())
+
+        // 4. CSI b (REP repeat preceding graphic char)
+        emu.feedLocalText("\nX\u001B[4b")
+        assertEquals("XXXXX", emu.snapshot.value.screen[2].plainText())
+
+        // 5. CSI 4 h (IRM insert mode)
+        emu.feedLocalText("\nAC\r\u001B[1C\u001B[4hB\u001B[4l")
+        assertEquals("ABC", emu.snapshot.value.screen[3].plainText())
+
+        // 6. OSC 11 query, CSI > c (DA2), CSI 18 t (XTWINOPS), and OSC 52 clipboard copy
+        emu.feedLocalText("\u001B]11;?\u0007\u001B[>c\u001B[18t")
+        assertTrue(responses.any { it.startsWith("\u001B]11;rgb:") })
+        assertTrue(responses.any { it.startsWith("\u001B[>") && it.endsWith("c") })
+        assertTrue(responses.contains("\u001B[8;8;40t"))
+
+        // Base64("hello termius") = "aGVsbG8gdGVybWl1cw=="
+        emu.feedLocalText("\u001B]52;c;aGVsbG8gdGVybWl1cw==\u0007")
+        assertEquals("hello termius", copiedText)
+
+        // 7. Resize pull-down restores scrolled-off lines when viewport grows taller
+        emu.feedLocalText("\nL1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nL9\nL10")
+        val scrollbackBefore = emu.snapshot.value.scrollback.size
+        assertTrue(scrollbackBefore > 0)
+        emu.resize(40, 12)
+        assertTrue(emu.snapshot.value.scrollback.size < scrollbackBefore)
+        assertTrue(emu.activeScreenPlainText().contains("L10"))
+    }
+
+    @Test
+    fun `telnet IAC processor handles split chunks, escaped 0xFF, NAWS callback, and TTYPE subnegotiation`() {
+        var nawsRequested = 0
+        val processor = TelnetIacProcessor(
+            terminalType = "xterm-256color",
+            onRequestNaws = { nawsRequested++ }
+        )
+        val out = ByteArrayOutputStream()
+
+        // Split IAC DO NAWS (255, 253, 31) across two packets + escaped 0xFF + plain text
+        val chunk1 = byteArrayOf('H'.code.toByte(), 'i'.code.toByte(), 255.toByte(), 253.toByte())
+        val chunk2 = byteArrayOf(
+            31.toByte(), // completes DO NAWS
+            255.toByte(), 255.toByte(), // literal 0xFF
+            255.toByte(), 250.toByte(), 24.toByte(), 1.toByte(), 255.toByte(), 240.toByte(), // SB TTYPE SEND SE
+            '!'.code.toByte()
+        )
+        val clean1 = processor.process(chunk1, chunk1.size, out)
+        val clean2 = processor.process(chunk2, chunk2.size, out)
+
+        assertArrayEquals(byteArrayOf('H'.code.toByte(), 'i'.code.toByte()), clean1)
+        assertArrayEquals(byteArrayOf(255.toByte(), '!'.code.toByte()), clean2)
+        assertEquals(1, nawsRequested)
+
+        val replies = out.toByteArray()
+        // Should start with WILL NAWS (255, 251, 31) followed by SB TTYPE IS xterm-256color SE
+        assertEquals(255, replies[0].toInt() and 0xFF)
+        assertEquals(251, replies[1].toInt() and 0xFF)
+        assertEquals(31, replies[2].toInt() and 0xFF)
+        val replyStr = String(replies, Charsets.ISO_8859_1)
+        assertTrue(replyStr.contains("xterm-256color"))
+    }
+
+    @Test
     fun `vault crypto round-trip with keystore, passphrase backup, and PIN hashing`() {
         val secret = "-----BEGIN OPENSSH PRIVATE KEY-----\ntest_secret_value\n-----END OPENSSH PRIVATE KEY-----"
         val enc = VaultCrypto.encrypt(secret)
@@ -153,10 +253,12 @@ class TermiVaultCoreTest {
     }
 
     @Test
-    fun `ssh config parser handles OpenSSH config round-trip, snippet variables, quick targets, and deep links`() {
+    fun `ssh config parser handles OpenSSH config round-trip, Host wildcard defaults, snippet variables, quick targets, and deep links`() {
         val rawConfig = """
-            # Global wildcard should be skipped
+            # Global wildcard defaults apply to subsequent concrete hosts
             Host *
+                User ubuntu
+                Compression yes
                 ServerAliveInterval 60
 
             Host prod-api
@@ -164,14 +266,16 @@ class TermiVaultCoreTest {
                 User deploy
                 Port 2222
                 ForwardAgent yes
-                Compression yes
                 ServerAliveInterval 45
                 ConnectTimeout 25
+
+            Host staging-box
+                HostName 198.51.100.22
         """.trimIndent()
 
         val parsed = SshConfigParser.parseSshConfig(rawConfig)
-        assertEquals(1, parsed.size)
-        val host = parsed.first()
+        assertEquals(2, parsed.size)
+        val host = parsed[0]
         assertEquals("prod-api", host.label)
         assertEquals("203.0.113.10", host.address)
         assertEquals("deploy", host.username)
@@ -180,6 +284,12 @@ class TermiVaultCoreTest {
         assertTrue(host.compressionEnabled)
         assertEquals(45, host.keepAliveSeconds)
         assertEquals(25, host.connectTimeoutSec)
+
+        // staging-box inherits Host * defaults
+        val staging = parsed[1]
+        assertEquals("ubuntu", staging.username)
+        assertTrue(staging.compressionEnabled)
+        assertEquals(60, staging.keepAliveSeconds)
 
         val exported = SshConfigParser.exportSshConfig(parsed)
         assertTrue(exported.contains("Host prod-api"))
@@ -202,6 +312,16 @@ class TermiVaultCoreTest {
         assertEquals("10.0.1.5", cliSpec.address)
         assertEquals(2200, cliSpec.port)
         assertEquals(ConnectionProtocol.SSH, cliSpec.protocol)
+
+        val cliLoginFlag = SshConfigParser.parseQuickTarget("ssh -l deploy 10.0.0.5 -p 2222", ConnectionProtocol.SSH)
+        assertEquals("deploy", cliLoginFlag.username)
+        assertEquals("10.0.0.5", cliLoginFlag.address)
+        assertEquals(2222, cliLoginFlag.port)
+
+        val uriQuickTarget = SshConfigParser.parseQuickTarget("ssh://ops@10.0.0.9:2202", ConnectionProtocol.SSH)
+        assertEquals("ops", uriQuickTarget.username)
+        assertEquals("10.0.0.9", uriQuickTarget.address)
+        assertEquals(2202, uriQuickTarget.port)
 
         val ipv6Spec = SshConfigParser.parseQuickTarget("admin@[2001:db8::1]:2222", ConnectionProtocol.SSH)
         assertEquals("admin", ipv6Spec.username)
@@ -260,5 +380,171 @@ class TermiVaultCoreTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun `encrypted backup export and import remaps group foreign keys cleanly`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val srcDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dstDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val srcRepo = VaultRepository(srcDb)
+            val keyId = srcRepo.saveKeychain(
+                KeychainEntity(label = "Prod Key", username = "root", algorithm = "ED25519"),
+                rawSecret = "pw",
+                rawPassphrase = null
+            )
+            val snippetId = srcRepo.saveSnippet(
+                SnippetEntity(title = "Init", command = "uptime")
+            )
+            val bastionId = srcRepo.saveHost(
+                HostEntity(label = "Bastion", address = "10.0.0.1", username = "jump"),
+                rawPassword = null,
+                rawProxyPassword = null
+            )
+            srcRepo.saveGroup(
+                HostGroupEntity(
+                    name = "Prod",
+                    defaultUsername = "ops",
+                    defaultKeychainId = keyId,
+                    defaultJumpHostId = bastionId,
+                    defaultStartupSnippetId = snippetId
+                )
+            )
+
+            val payload = srcRepo.exportEncryptedBackup("backup-pass-123")
+
+            val dstRepo = VaultRepository(dstDb)
+            // Seed dummy records so imported IDs differ from original IDs
+            dstRepo.saveKeychain(KeychainEntity(label = "Existing Key"), null, null)
+            dstRepo.saveSnippet(SnippetEntity(title = "Existing Snippet", command = "ls"))
+            dstRepo.saveHost(HostEntity(label = "Existing Host", address = "127.0.0.1"), null, null)
+
+            val importedCount = dstRepo.importEncryptedBackup(payload, "backup-pass-123")
+            assertTrue(importedCount >= 3)
+
+            val importedGroup = dstDb.hostGroupDao().getAllOnce().first { it.name == "Prod" }
+            val importedKey = dstDb.keychainDao().getAllOnce().first { it.label == "Prod Key" }
+            val importedSnippet = dstDb.snippetDao().getAllOnce().first { it.title == "Init" }
+            val importedBastion = dstDb.hostDao().getAllOnce().first { it.label == "Bastion" }
+
+            assertEquals(importedKey.id, importedGroup.defaultKeychainId)
+            assertEquals(importedSnippet.id, importedGroup.defaultStartupSnippetId)
+            assertEquals(importedBastion.id, importedGroup.defaultJumpHostId)
+        } finally {
+            srcDb.close()
+            dstDb.close()
+        }
+    }
+
+    @Test
+    fun `official Termius dark color palette and OSC 133 plus encoded OSC 7 work accurately`() {
+        assertEquals(Color(0xFF141729), TerminalThemes.TermiusDark.background)
+        assertEquals(Color(0xFF21B568), TerminalThemes.TermiusDark.foreground)
+        assertEquals(64, TerminalThemes.allThemes.size)
+
+        var lastCwd: String? = null
+        val emu = TerminalEmulator(initialCols = 40, initialRows = 8, onCwdChange = { lastCwd = it })
+        // OSC 133 shell-integration markers + OSC 7 path with space (%20) and literal '+'
+        emu.feedLocalText("\u001B]133;A\u0007prompt$ \u001B]133;B\u0007ls\u001B]7;file://prod/srv/c++/my%20dir\u0007")
+        assertEquals("prompt$ ls", emu.snapshot.value.screen[0].plainText())
+        assertEquals("/srv/c++/my dir", lastCwd)
+    }
+
+    @Test
+    fun `terminal emulator supports soft-wrap reflow, DECSCUSR, sync output 2026, DECRQM, OSC 4 and 8, undercurl, and ZWJ emoji`() {
+        val responses = mutableListOf<String>()
+        val emu = TerminalEmulator(
+            initialCols = 20,
+            initialRows = 8,
+            onDeviceResponse = { responses += String(it, Charsets.UTF_8) }
+        )
+        emu.updateDisplayMetrics(TerminalThemes.TermiusDark)
+
+        // 1. Soft-wrap reflow on resize (20 cols -> 40 cols unwraps seamlessly)
+        emu.feedLocalText("https://termius.com/docs/terminal")
+        assertTrue(emu.snapshot.value.screen[0].isWrapped)
+        // Selection across wrapped rows joins into unbroken URL
+        val wrappedSelection = TerminalSelection(TerminalPoint(0, 0), TerminalPoint(1, 12))
+        assertEquals("https://termius.com/docs/terminal", emu.extractSelectedText(wrappedSelection))
+        assertEquals("https://termius.com/docs/terminal", emu.findUrlAt(0, 5))
+
+        emu.resize(40, 8)
+        assertFalse(emu.snapshot.value.screen[0].isWrapped)
+        assertEquals("https://termius.com/docs/terminal", emu.snapshot.value.screen[0].plainText())
+
+        // 2. DECSCUSR dynamic cursor shape & blink
+        emu.feedLocalText("\u001B[6 q")
+        assertEquals(TerminalCursorShape.BAR, emu.snapshot.value.cursorShapeOverride)
+        assertEquals(false, emu.snapshot.value.cursorBlinkOverride)
+        emu.feedLocalText("\u001B[0 q")
+        assertEquals(null, emu.snapshot.value.cursorShapeOverride)
+
+        // 3. Synchronized Output (?2026) defers snapshot emission until ?2026l
+        val revBefore = emu.snapshot.value.revision
+        emu.feedBytes("\u001B[?2026h\r\nFRAME".toByteArray(), flushImmediately = true)
+        assertEquals(revBefore, emu.snapshot.value.revision)
+        emu.feedBytes("\u001B[?2026l".toByteArray(), flushImmediately = true)
+        assertTrue(emu.snapshot.value.revision > revBefore)
+
+        // 4. DECRQM, Kitty keyboard query, DA3, and live TermiusDark OSC 11 background query
+        emu.feedLocalText("\u001B[?2004h\u001B[?2004\$p\u001B[?u\u001B[=c\u001B]11;?\u0007")
+        assertTrue(responses.contains("\u001B[?2004;1\$y"))
+        assertTrue(responses.contains("\u001B[?0u"))
+        assertTrue(responses.any { it.startsWith("\u001BP!|") })
+        assertTrue(responses.contains("\u001B]11;rgb:1414/1717/2929\u001B\\"))
+
+        // 5. OSC 4 palette override, OSC 8 hyperlink, SGR undercurl + underline color, and ZWJ emoji cluster
+        emu.feedLocalText(
+            "\r\n\u001B]4;1;rgb:ff/00/88\u0007" +
+                "\u001B]8;;https://example.org\u0007\u001B[4:3;58:2::255:80:0;53mLink\u001B[0m\u001B]8;;\u0007 " +
+                "\uD83D\uDC68\u200D\uD83D\uDCBB"
+        )
+        val snap = emu.snapshot.value
+        assertEquals(Color(255, 0, 136), snap.paletteOverrides[1])
+        val linkRowIdx = snap.screen.indexOfFirst { it.plainText().contains("Link") }
+        assertTrue(linkRowIdx >= 0)
+        val linkCell = snap.screen[linkRowIdx].cells[0]
+        assertEquals("https://example.org", linkCell.style.hyperlink)
+        assertEquals(UnderlineStyle.CURLY, linkCell.style.underlineStyle)
+        assertEquals(TerminalColor.Rgb(255, 80, 0), linkCell.style.underlineColor)
+        assertTrue(linkCell.style.overline)
+        assertEquals("https://example.org", emu.findUrlAt(snap.scrollback.size + linkRowIdx, 1))
+        // ZWJ emoji cluster stays intact in a single width-2 cell
+        val emojiCell = snap.screen[linkRowIdx].cells[5]
+        assertEquals("\uD83D\uDC68\u200D\uD83D\uDCBB", emojiCell.text)
+        assertEquals(2, emojiCell.width)
+    }
+
+    @Test
+    fun `native TerminalSurfaceView InputConnection delivers text, legacy backspace, and DECCKM arrows cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val emu = TerminalEmulator(initialCols = 80, initialRows = 24)
+        val surface = TerminalSurfaceView(context)
+        val sent = mutableListOf<String>()
+        surface.bindEmulator(emu)
+        surface.onSendInput = { sent += it }
+
+        val ic = surface.onCreateInputConnection(EditorInfo())
+        ic.commitText("ls -la\n", 1)
+        ic.deleteSurroundingText(1, 0)
+
+        surface.legacyBackspace = true
+        ic.deleteSurroundingText(1, 0)
+
+        // Application cursor keys (DECCKM) hardware Up arrow
+        emu.feedLocalText("\u001B[?1h")
+        surface.bindEmulator(emu)
+        // Re-sync snapshot immediately for test without attaching window
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP))
+
+        assertEquals("ls -la\r", sent[0])
+        assertEquals("\u007F", sent[1])
+        assertEquals("\u0008", sent[2])
+        assertEquals("\u001BOA", sent[3])
     }
 }

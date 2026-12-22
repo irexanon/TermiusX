@@ -53,6 +53,7 @@ class SessionForegroundService : Service() {
                 0
             }
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            isServiceRunning = true
             acquireWakeLock()
         } catch (_: Throwable) {
             // Gracefully degrade if OS blocks FGS launch from background
@@ -63,11 +64,13 @@ class SessionForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
         releaseWakeLock()
         super.onDestroy()
     }
 
     private fun stopSelfCleanly() {
+        isServiceRunning = false
         releaseWakeLock()
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         stopSelf()
@@ -169,6 +172,9 @@ class SessionForegroundService : Service() {
         @Volatile
         var onDisconnectAllRequested: (() -> Unit)? = null
 
+        @Volatile
+        private var isServiceRunning: Boolean = false
+
         fun syncState(
             context: Context,
             terminals: Int,
@@ -185,8 +191,12 @@ class SessionForegroundService : Service() {
                     putExtra(EXTRA_TRANSFERS, transfers)
                 }
                 if (total > 0) {
-                    ContextCompat.startForegroundService(context, intent)
-                } else {
+                    if (isServiceRunning) {
+                        context.startService(intent)
+                    } else {
+                        ContextCompat.startForegroundService(context, intent)
+                    }
+                } else if (isServiceRunning) {
                     context.stopService(intent)
                 }
             }

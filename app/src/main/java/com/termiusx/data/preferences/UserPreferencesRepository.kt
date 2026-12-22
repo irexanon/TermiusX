@@ -101,7 +101,8 @@ data class UserPreferences(
     val keepAliveIntervalSec: Int = 60,
     val keepAliveMaxCount: Int = 1,
     val defaultCompression: Boolean = false,
-    val autoReconnectOnNetworkChange: Boolean = true
+    val autoReconnectOnNetworkChange: Boolean = true,
+    val legacyBackspace: Boolean = false
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -142,6 +143,7 @@ class UserPreferencesRepository(private val context: Context) {
         val KEEP_ALIVE_MAX_COUNT = intPreferencesKey("keep_alive_max_count")
         val DEFAULT_COMPRESSION = booleanPreferencesKey("default_compression")
         val AUTO_RECONNECT_NET = booleanPreferencesKey("auto_reconnect_network")
+        val LEGACY_BACKSPACE = booleanPreferencesKey("legacy_backspace")
     }
 
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -193,7 +195,8 @@ class UserPreferencesRepository(private val context: Context) {
             keepAliveIntervalSec = prefs[Keys.KEEP_ALIVE_INTERVAL] ?: 60,
             keepAliveMaxCount = prefs[Keys.KEEP_ALIVE_MAX_COUNT] ?: 1,
             defaultCompression = prefs[Keys.DEFAULT_COMPRESSION] ?: false,
-            autoReconnectOnNetworkChange = prefs[Keys.AUTO_RECONNECT_NET] ?: true
+            autoReconnectOnNetworkChange = prefs[Keys.AUTO_RECONNECT_NET] ?: true,
+            legacyBackspace = prefs[Keys.LEGACY_BACKSPACE] ?: false
         )
     }
 
@@ -240,6 +243,7 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun updateKeepAliveMaxCount(count: Int) = context.dataStore.edit { it[Keys.KEEP_ALIVE_MAX_COUNT] = count.coerceIn(1, 20) }
     suspend fun updateDefaultCompression(enabled: Boolean) = context.dataStore.edit { it[Keys.DEFAULT_COMPRESSION] = enabled }
     suspend fun updateAutoReconnectOnNetworkChange(enabled: Boolean) = context.dataStore.edit { it[Keys.AUTO_RECONNECT_NET] = enabled }
+    suspend fun updateLegacyBackspace(enabled: Boolean) = context.dataStore.edit { it[Keys.LEGACY_BACKSPACE] = enabled }
 
     suspend fun resetAllPreferences() = context.dataStore.edit { prefs ->
         val done = prefs[Keys.ONBOARDING_DONE] ?: true

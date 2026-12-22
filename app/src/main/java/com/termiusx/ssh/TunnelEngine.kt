@@ -8,8 +8,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -22,11 +24,13 @@ class ActiveTunnelHandle(
     private val sessionsChain: List<Session>,
     private val primarySession: Session,
     private val socksServerSocket: ServerSocket? = null,
-    private val socksJob: Job? = null
+    private val socksJob: Job? = null,
+    private val monitorJob: Job? = null
 ) {
     fun isRunning(): Boolean = primarySession.isConnected && (socksServerSocket == null || !socksServerSocket.isClosed)
 
     fun stop() {
+        monitorJob?.cancel()
         runCatching {
             val effBindHost = rule.bindHost.ifBlank { "127.0.0.1" }
             val type = PortForwardType.valueOf(rule.type)
@@ -49,66 +53,99 @@ object TunnelEngine {
     fun startTunnel(
         rule: PortForwardEntity,
         sessionsChain: List<Session>,
-        primarySession: Session
+        primarySession: Session,
+        onSessionDropped: () -> Unit = {}
     ): ActiveTunnelHandle {
         val type = runCatching { PortForwardType.valueOf(rule.type) }.getOrDefault(PortForwardType.LOCAL)
-        return when (type) {
-            PortForwardType.LOCAL -> {
-                primarySession.setPortForwardingL(
-                    rule.bindHost.ifBlank { "127.0.0.1" },
-                    rule.bindPort,
-                    rule.targetHost,
-                    rule.targetPort
-                )
-                ActiveTunnelHandle(rule, sessionsChain, primarySession)
-            }
-            PortForwardType.REMOTE -> {
-                primarySession.setPortForwardingR(
-                    rule.bindHost.ifBlank { "127.0.0.1" },
-                    rule.bindPort,
-                    rule.targetHost,
-                    rule.targetPort
-                )
-                ActiveTunnelHandle(rule, sessionsChain, primarySession)
-            }
-            PortForwardType.DYNAMIC -> {
-                val bindAddr = InetAddress.getByName(rule.bindHost.ifBlank { "127.0.0.1" })
-                val server = ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress(bindAddr, rule.bindPort), 32)
+        var socksServer: ServerSocket? = null
+        var socksJob: Job? = null
+
+        try {
+            when (type) {
+                PortForwardType.LOCAL -> {
+                    primarySession.setPortForwardingL(
+                        rule.bindHost.ifBlank { "127.0.0.1" },
+                        rule.bindPort,
+                        rule.targetHost,
+                        rule.targetPort
+                    )
                 }
-                val job = scope.launch {
-                    while (isActive && !server.isClosed && primarySession.isConnected) {
-                        val client = runCatching { server.accept() }.getOrNull() ?: break
-                        launch { handleSocks5Client(client, primarySession) }
+                PortForwardType.REMOTE -> {
+                    primarySession.setPortForwardingR(
+                        rule.bindHost.ifBlank { "127.0.0.1" },
+                        rule.bindPort,
+                        rule.targetHost,
+                        rule.targetPort
+                    )
+                }
+                PortForwardType.DYNAMIC -> {
+                    val bindAddr = InetAddress.getByName(rule.bindHost.ifBlank { "127.0.0.1" })
+                    val server = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(bindAddr, rule.bindPort), 64)
+                    }
+                    socksServer = server
+                    socksJob = scope.launch {
+                        while (isActive && !server.isClosed && primarySession.isConnected) {
+                            val client = runCatching { server.accept() }.getOrNull() ?: break
+                            launch { handleSocks5Client(client, primarySession) }
+                        }
                     }
                 }
-                ActiveTunnelHandle(rule, sessionsChain, primarySession, server, job)
+            }
+        } catch (t: Throwable) {
+            socksJob?.cancel()
+            runCatching { socksServer?.close() }
+            throw t
+        }
+
+        val monitorJob = scope.launch {
+            while (isActive) {
+                delay(2500)
+                if (!primarySession.isConnected) {
+                    socksJob?.cancel()
+                    runCatching { socksServer?.close() }
+                    onSessionDropped()
+                    break
+                }
             }
         }
+
+        return ActiveTunnelHandle(rule, sessionsChain, primarySession, socksServer, socksJob, monitorJob)
     }
 
     private fun handleSocks5Client(client: Socket, session: Session) {
         try {
+            client.tcpNoDelay = true
             client.use { sock ->
                 val inp = sock.getInputStream()
                 val out = sock.getOutputStream()
+
+                // Greeting: VER NMETHODS METHODS...
                 val ver = inp.read()
                 if (ver != 0x05) return
                 val nMethods = inp.read()
                 if (nMethods <= 0) return
                 val methods = ByteArray(nMethods)
                 inp.readFullyCompat(methods)
-                // Accept NO AUTH (0x00)
+
+                val supportsNoAuth = methods.any { (it.toInt() and 0xFF) == 0x00 }
+                if (!supportsNoAuth) {
+                    out.write(byteArrayOf(0x05, 0xFF.toByte()))
+                    out.flush()
+                    return
+                }
+                // Select NO AUTH (0x00)
                 out.write(byteArrayOf(0x05, 0x00))
                 out.flush()
 
                 // Request header: VER CMD RSV ATYP
                 val reqHead = ByteArray(4)
                 inp.readFullyCompat(reqHead)
+                if (reqHead[0].toInt() != 0x05) return
                 if (reqHead[1].toInt() != 0x01) {
-                    // Only CONNECT supported
-                    out.write(byteArrayOf(0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+                    // Only CONNECT supported -> 0x07 Command not supported
+                    sendSocks5Reply(out, 0x07)
                     return
                 }
                 val atyp = reqHead[3].toInt() and 0xFF
@@ -130,34 +167,62 @@ object TunnelEngine {
                         inp.readFullyCompat(addr)
                         InetAddress.getByAddress(addr).hostAddress ?: return
                     }
-                    else -> return
+                    else -> {
+                        // 0x08 Address type not supported
+                        sendSocks5Reply(out, 0x08)
+                        return
+                    }
                 }
                 val portBytes = ByteArray(2)
                 inp.readFullyCompat(portBytes)
                 val targetPort = ((portBytes[0].toInt() and 0xFF) shl 8) or (portBytes[1].toInt() and 0xFF)
 
-                val channel = session.openChannel("direct-tcpip") as ChannelDirectTCPIP
-                channel.setHost(targetHost)
-                channel.setPort(targetPort)
-                channel.connect(10_000)
+                val channel = try {
+                    (session.openChannel("direct-tcpip") as ChannelDirectTCPIP).apply {
+                        setHost(targetHost)
+                        setPort(targetPort)
+                        setOrgIPAddress(sock.inetAddress?.hostAddress ?: "127.0.0.1")
+                        setOrgPort(sock.port)
+                        connect(10_000)
+                    }
+                } catch (t: Throwable) {
+                    val msg = t.message.orEmpty().lowercase()
+                    val rep = when {
+                        "refused" in msg -> 0x05
+                        "unreachable" in msg || "unknownhost" in msg -> 0x04
+                        else -> 0x01
+                    }
+                    sendSocks5Reply(out, rep)
+                    return
+                }
 
-                // Reply success
-                out.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
-                out.flush()
+                // Reply succeeded (0x00)
+                sendSocks5Reply(out, 0x00)
 
                 val chIn = channel.inputStream
                 val chOut = channel.outputStream
-                val pumpUp = Thread {
+                val uploadJob = scope.launch {
                     pipeStreams(inp, chOut)
+                    // Send half-close EOF without killing the channel so remote server finishes its response
+                    runCatching { chOut.close() }
+                }
+                try {
+                    pipeStreams(chIn, out)
+                    runCatching { sock.shutdownOutput() }
+                } finally {
+                    uploadJob.cancel()
                     runCatching { channel.disconnect() }
                 }
-                pumpUp.start()
-                pipeStreams(chIn, out)
-                runCatching { channel.disconnect() }
-                runCatching { pumpUp.join(500) }
             }
         } catch (_: Throwable) {
             // Client closed or unreachable
+        }
+    }
+
+    private fun sendSocks5Reply(out: OutputStream, replyCode: Int) {
+        runCatching {
+            out.write(byteArrayOf(0x05, replyCode.toByte(), 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+            out.flush()
         }
     }
 
@@ -165,13 +230,13 @@ object TunnelEngine {
         var offset = 0
         while (offset < buf.size) {
             val read = read(buf, offset, buf.size - offset)
-            if (read <= 0) throw java.io.EOFException("Unexpected EOF")
+            if (read <= 0) throw EOFException("Unexpected EOF")
             offset += read
         }
     }
 
     private fun pipeStreams(src: InputStream, dst: OutputStream) {
-        val buf = ByteArray(8192)
+        val buf = ByteArray(16384)
         try {
             while (true) {
                 val read = src.read(buf)

@@ -111,9 +111,19 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         sessionManager.defaultThemeIdProvider = { preferences.value.defaultThemeId }
+        sessionManager.onClipboardCopyCallback = { copiedText ->
+            runCatching {
+                val cm = getApplication<Application>().getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                    as? android.content.ClipboardManager
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Terminal", copiedText))
+            }
+        }
         viewModelScope.launch {
             preferences.collect { prefs ->
                 sessionManager.defaultCompressionEnabled = prefs.defaultCompression
+                sessionManager.defaultTerminalType = prefs.terminalType
+                sessionManager.defaultKeepAliveIntervalSec = prefs.keepAliveIntervalSec
+                sessionManager.defaultKeepAliveMaxCount = prefs.keepAliveMaxCount
                 sessionManager.autoReconnectOnNetworkChange = prefs.autoReconnectOnNetworkChange
                 sessionManager.defaultScrollbackLines = prefs.scrollbackLines
             }
@@ -263,7 +273,8 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
             port = parsed.port,
             protocol = parsed.protocol.name,
             username = parsed.username,
-            keychainId = keychainId
+            keychainId = keychainId,
+            keepAliveSeconds = if (saveToVault) preferences.value.keepAliveIntervalSec else 0
         )
 
         if (saveToVault) {
@@ -697,6 +708,7 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     fun setKeepAliveMaxCount(count: Int) = viewModelScope.launch { prefsRepository.updateKeepAliveMaxCount(count) }
     fun setDefaultCompression(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateDefaultCompression(enabled) }
     fun setAutoReconnectOnNetworkChange(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateAutoReconnectOnNetworkChange(enabled) }
+    fun setLegacyBackspace(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateLegacyBackspace(enabled) }
     fun resetPreferences() = viewModelScope.launch {
         prefsRepository.resetAllPreferences()
         _statusMessage.value = "Preferences reset to defaults"

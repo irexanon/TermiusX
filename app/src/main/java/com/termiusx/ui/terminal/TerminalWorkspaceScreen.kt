@@ -1,5 +1,7 @@
 package com.termiusx.ui.terminal
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -64,6 +66,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
@@ -96,7 +99,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -104,6 +106,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -153,9 +156,10 @@ fun TerminalWorkspaceScreen(
     val commandHistory by viewModel.sessionManager.commandHistory.collectAsStateWithLifecycle()
 
     val extras = TermiVaultThemeExtras
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val focusRequester = remember { FocusRequester() }
+    val surfaceController = rememberTerminalSurfaceController()
 
     var ctrlState by remember { mutableStateOf(ModifierKeyState.OFF) }
     var altState by remember { mutableStateOf(ModifierKeyState.OFF) }
@@ -184,9 +188,12 @@ fun TerminalWorkspaceScreen(
     val activeScheme = TerminalThemes.byId(activeTab?.themeId ?: prefs.defaultThemeId)
     val selectedFontOption = TerminalFontOption.fromId(prefs.terminalFontId)
 
-    val activeSnapshot = activeEmulator?.snapshot?.collectAsStateWithLifecycle()?.value
-    val searchMatches = remember(searchQuery, activeSnapshot?.revision) {
-        if (searchQuery.isBlank() || activeEmulator == null) emptyList()
+    // Only observe emulator snapshot in Compose when search bar is open so 120fps native Canvas never recomposes Compose
+    val searchSnapshot = if (showSearchBar && searchQuery.isNotBlank()) {
+        activeEmulator?.snapshot?.collectAsStateWithLifecycle()?.value
+    } else null
+    val searchMatches = remember(searchQuery, searchSnapshot?.revision) {
+        if (!showSearchBar || searchQuery.isBlank() || activeEmulator == null) emptyList()
         else activeEmulator.searchLines(searchQuery)
     }
     LaunchedEffect(searchMatches.size, searchQuery) {
@@ -764,7 +771,7 @@ fun TerminalWorkspaceScreen(
                 }
             }
 
-            // Full-bleed Pure-Compose Terminal Viewport
+            // Full-bleed Hardware-Accelerated Native Terminal Viewport
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -773,17 +780,20 @@ fun TerminalWorkspaceScreen(
                 TerminalCanvasView(
                     emulator = activeEmulator,
                     colorScheme = activeScheme,
-                    fontFamily = selectedFontOption.fontFamily,
+                    fontOption = selectedFontOption,
                     fontSizeSp = activeTab.fontSizeSp ?: prefs.terminalFontSizeSp,
                     cursorStyle = prefs.cursorStyle,
                     cursorBlink = prefs.cursorBlink,
                     doubleTapTabEnabled = prefs.doubleTapTabEnabled,
                     pinchZoomEnabled = prefs.pinchZoomEnabled,
                     gestureTrackpadEnabled = prefs.gestureTrackpadEnabled,
+                    cursorSpeed = prefs.cursorSpeed,
+                    legacyBackspace = prefs.legacyBackspace,
                     ctrlActive = ctrlState.isActive,
                     altActive = altState.isActive,
                     searchQuery = if (showSearchBar) searchQuery else "",
                     focusedMatchLine = if (showSearchBar) focusedMatchLine?.absoluteLineIndex else null,
+                    controller = surfaceController,
                     onConsumeOneShotModifiers = { consumeOneShotModifiers() },
                     onSendInput = { input ->
                         viewModel.sessionManager.sendToTerminal(activeTab.id, input)
@@ -797,14 +807,43 @@ fun TerminalWorkspaceScreen(
                         )
                         if (ctrlState.isActive || altState.isActive) consumeOneShotModifiers()
                     },
+                    onMouseEvent = { button, col, row, pressed ->
+                        viewModel.sessionManager.sendMouseEvent(activeTab.id, button, col, row, pressed)
+                    },
+                    onMouseWheel = { up, col, row ->
+                        viewModel.sessionManager.sendMouseWheel(activeTab.id, up, col, row)
+                    },
+                    onFocusReporting = { focused ->
+                        viewModel.sessionManager.sendFocusEvent(activeTab.id, focused)
+                    },
                     onResizePty = { cols, rows ->
                         viewModel.sessionManager.resizeTerminal(activeTab.id, cols, rows)
                     },
                     onScaleFontSize = { scaled ->
                         viewModel.setFontSize(scaled)
                     },
-                    focusRequester = focusRequester,
-                    onRequestSoftKeyboard = { keyboardController?.show() }
+                    onCopySelection = { text ->
+                        clipboard.setText(AnnotatedString(text))
+                        viewModel.postMessage("Selection copied")
+                    },
+                    onPasteClipboard = {
+                        val clip = clipboard.getText()?.text
+                        if (!clip.isNullOrEmpty()) {
+                            viewModel.sessionManager.pasteToTerminal(activeTab.id, clip)
+                        } else {
+                            viewModel.postMessage("Clipboard is empty")
+                        }
+                    },
+                    onOpenUrl = { url ->
+                        runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }.onFailure {
+                            viewModel.postMessage("Could not open link")
+                        }
+                    }
                 )
             }
 
@@ -823,6 +862,7 @@ fun TerminalWorkspaceScreen(
                     containerColor = controlPillBg,
                     iconTint = activeScheme.cursor,
                     onClick = {
+                        surfaceController.hideKeyboard()
                         keyboardController?.hide()
                         onExitFullscreen()
                     },
@@ -1165,13 +1205,24 @@ fun TerminalWorkspaceScreen(
                     )
                     add(
                         TerminalToolAction(
+                            icon = Icons.Filled.SelectAll,
+                            label = "Select Text",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            testTag = "btn_tools_select"
+                        ) {
+                            showToolsSheet = false
+                            surfaceController.startSelection()
+                        }
+                    )
+                    add(
+                        TerminalToolAction(
                             icon = Icons.Filled.Keyboard,
                             label = "Keyboard",
                             tint = MaterialTheme.colorScheme.primary,
                             testTag = "btn_tools_keyboard"
                         ) {
                             showToolsSheet = false
-                            focusRequester.requestFocus()
+                            surfaceController.requestKeyboard()
                             keyboardController?.show()
                         }
                     )

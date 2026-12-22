@@ -33,12 +33,13 @@ val SourceCodeProFamily = FontFamily(
 enum class TerminalFontOption(
     val id: String,
     val displayName: String,
-    val fontFamily: FontFamily
+    val fontFamily: FontFamily,
+    val fontResId: Int
 ) {
-    JETBRAINS_MONO("jetbrains_mono", "JetBrains Mono", JetBrainsMonoFamily),
-    FIRA_CODE("fira_code", "Fira Code", FiraCodeFamily),
-    ROBOTO_MONO("roboto_mono", "Roboto Mono", RobotoMonoFamily),
-    SOURCE_CODE_PRO("source_code_pro", "Source Code Pro", SourceCodeProFamily);
+    JETBRAINS_MONO("jetbrains_mono", "JetBrains Mono", JetBrainsMonoFamily, R.font.jetbrains_mono),
+    FIRA_CODE("fira_code", "Fira Code", FiraCodeFamily, R.font.fira_code),
+    ROBOTO_MONO("roboto_mono", "Roboto Mono", RobotoMonoFamily, R.font.roboto_mono),
+    SOURCE_CODE_PRO("source_code_pro", "Source Code Pro", SourceCodeProFamily, R.font.source_code_pro);
 
     companion object {
         fun fromId(id: String?): TerminalFontOption =

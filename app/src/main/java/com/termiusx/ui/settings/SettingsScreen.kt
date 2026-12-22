@@ -978,7 +978,7 @@ private fun KeyboardGesturesSubScreen(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 SettingsToggleRow(
                     index = 0,
-                    count = 4,
+                    count = 5,
                     icon = Icons.Filled.TouchApp,
                     iconBg = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -989,7 +989,7 @@ private fun KeyboardGesturesSubScreen(
                 )
                 SettingsToggleRow(
                     index = 1,
-                    count = 4,
+                    count = 5,
                     icon = Icons.Filled.OpenWith,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1000,7 +1000,7 @@ private fun KeyboardGesturesSubScreen(
                 )
                 SettingsToggleRow(
                     index = 2,
-                    count = 4,
+                    count = 5,
                     icon = Icons.Filled.Pinch,
                     iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -1011,7 +1011,7 @@ private fun KeyboardGesturesSubScreen(
                 )
                 SettingsToggleRow(
                     index = 3,
-                    count = 4,
+                    count = 5,
                     icon = Icons.Filled.ScreenLockPortrait,
                     iconBg = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1019,6 +1019,17 @@ private fun KeyboardGesturesSubScreen(
                     subtitle = "Prevent sleep while an active terminal is open",
                     checked = prefs.keepScreenOn,
                     onCheckedChange = { viewModel.setKeepScreenOn(it) }
+                )
+                SettingsToggleRow(
+                    index = 4,
+                    count = 5,
+                    icon = Icons.Filled.Keyboard,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    title = "Legacy Backspace (Ctrl+H)",
+                    subtitle = "Send ^H (0x08) instead of DEL (0x7F) for legacy shells",
+                    checked = prefs.legacyBackspace,
+                    onCheckedChange = { viewModel.setLegacyBackspace(it) }
                 )
             }
 

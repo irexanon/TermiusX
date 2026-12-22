@@ -19,8 +19,11 @@ import com.termiusx.ssh.KeyboardInteractivePrompt
 import com.termiusx.ssh.SftpClientSession
 import com.termiusx.ssh.SftpFileItem
 import com.termiusx.ssh.SshConnectionEngine
+import com.termiusx.ssh.TelnetIacProcessor
+import com.termiusx.ssh.TelnetTransport
 import com.termiusx.ssh.TunnelEngine
 import com.jcraft.jsch.ChannelSftp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +31,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,9 +39,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -114,22 +119,48 @@ class LiveTerminalRuntime(
     val emulator: TerminalEmulator,
     val transcriptBuffer: StringBuilder = StringBuilder(),
     val inputLineBuffer: StringBuilder = StringBuilder(),
-    var transport: ConnectionTransport? = null,
+    @Volatile var transport: ConnectionTransport? = null,
+    var connectJob: Job? = null,
     var readerJob: Job? = null,
+    var writerJob: Job? = null,
     var flushJob: Job? = null,
     var resolvedConfig: ResolvedHostConfig? = null,
     var sourceHost: HostEntity? = null,
+    @Volatile var allowAutoReconnect: Boolean = true,
     val startedAt: Long = System.currentTimeMillis()
 ) {
-    fun sendBytes(bytes: ByteArray) {
-        val out: OutputStream = transport?.outputStream ?: return
-        runCatching {
-            out.write(bytes)
-            out.flush()
+    // Strictly ordered FIFO byte queue prevents out-of-order keystrokes on Dispatchers.IO
+    private var writeChannel: Channel<ByteArray> = Channel(Channel.UNLIMITED)
+
+    fun startWriter(scope: CoroutineScope, onWriteFailure: (Throwable) -> Unit) {
+        writerJob?.cancel()
+        writeChannel.close()
+        val channel = Channel<ByteArray>(Channel.UNLIMITED)
+        writeChannel = channel
+        writerJob = scope.launch(Dispatchers.IO) {
+            for (bytes in channel) {
+                val activeTransport = transport ?: continue
+                try {
+                    val out = activeTransport.outputStream
+                    synchronized(out) {
+                        out.write(bytes)
+                        out.flush()
+                    }
+                } catch (t: Throwable) {
+                    onWriteFailure(t)
+                    break
+                }
+            }
         }
     }
 
+    fun sendBytes(bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        writeChannel.trySend(bytes)
+    }
+
     fun sendText(text: String) {
+        if (text.isEmpty()) return
         sendBytes(text.toByteArray(Charsets.UTF_8))
     }
 
@@ -138,11 +169,22 @@ class LiveTerminalRuntime(
         transport?.resizePty(cols, rows)
     }
 
-    fun close() {
+    fun cancelJobsAndTransport() {
+        connectJob?.cancel()
+        connectJob = null
         readerJob?.cancel()
+        readerJob = null
+        writerJob?.cancel()
+        writerJob = null
         flushJob?.cancel()
+        flushJob = null
         transport?.close()
         transport = null
+    }
+
+    fun close() {
+        cancelJobsAndTransport()
+        writeChannel.close()
     }
 }
 
@@ -190,13 +232,35 @@ class TerminalSessionManager(
 
     private val runtimes = ConcurrentHashMap<String, LiveTerminalRuntime>()
     private val sftpSessions = ConcurrentHashMap<String, SftpClientSession>()
+    private val sftpHosts = ConcurrentHashMap<String, HostEntity>()
+    private val sftpConnectJobs = ConcurrentHashMap<String, Job>()
     private val tunnelHandles = ConcurrentHashMap<Long, ActiveTunnelHandle>()
+    private val startingTunnels = ConcurrentHashMap.newKeySet<Long>()
+
+    // Serialize interactive prompts so concurrent Jump Hosts / Multi-Host runs never overwrite & deadlock
+    private val hostKeyPromptMutex = Mutex()
+    private val kbdIntPromptMutex = Mutex()
+    private var networkReconnectJob: Job? = null
+    @Volatile
+    private var networkMonitorInitialized = false
 
     @Volatile
     var onBellCallback: () -> Unit = {}
 
     @Volatile
+    var onClipboardCopyCallback: (String) -> Unit = {}
+
+    @Volatile
     var defaultCompressionEnabled: Boolean = false
+
+    @Volatile
+    var defaultTerminalType: String = "xterm-256color"
+
+    @Volatile
+    var defaultKeepAliveIntervalSec: Int = 60
+
+    @Volatile
+    var defaultKeepAliveMaxCount: Int = 3
 
     @Volatile
     var autoReconnectOnNetworkChange: Boolean = true
@@ -227,21 +291,27 @@ class TerminalSessionManager(
                 .build()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (!autoReconnectOnNetworkChange) return
-                    val droppedTabs = _terminalTabs.value.filter {
-                        (it.status == SessionStatus.DISCONNECTED || it.status == SessionStatus.ERROR) &&
-                            it.protocol != ConnectionProtocol.LOCAL
+                    if (!networkMonitorInitialized) {
+                        networkMonitorInitialized = true
+                        return
                     }
-                    if (droppedTabs.isNotEmpty()) {
-                        scope.launch {
-                            delay(900)
-                            droppedTabs.forEach { tab ->
-                                val rt = runtimes[tab.id]
-                                if (rt != null && rt.resolvedConfig != null &&
-                                    (tab.protocol == ConnectionProtocol.RESILIENT_SSH || tab.protocol == ConnectionProtocol.SSH)
-                                ) {
-                                    reconnectTerminalTab(tab.id, defaultThemeIdProvider())
-                                }
+                    if (!autoReconnectOnNetworkChange) return
+                    // Debounce rapid Wi-Fi <-> Cellular transitions so we never double-reconnect
+                    networkReconnectJob?.cancel()
+                    networkReconnectJob = scope.launch {
+                        delay(1100)
+                        val droppedTabs = _terminalTabs.value.filter {
+                            (it.status == SessionStatus.DISCONNECTED || it.status == SessionStatus.ERROR) &&
+                                (it.protocol == ConnectionProtocol.RESILIENT_SSH || it.protocol == ConnectionProtocol.SSH)
+                        }
+                        droppedTabs.forEach { tab ->
+                            val rt = runtimes[tab.id]
+                            if (rt != null &&
+                                rt.allowAutoReconnect &&
+                                rt.resolvedConfig != null &&
+                                rt.connectJob?.isActive != true
+                            ) {
+                                reconnectTerminalTab(tab.id, defaultThemeIdProvider())
                             }
                         }
                     }
@@ -311,7 +381,7 @@ class TerminalSessionManager(
         _broadcastTabIds.value = emptySet()
     }
 
-    // --- Interactive Prompts (TOFU + 2FA/PAM Keyboard-Interactive) ---
+    // --- Interactive Prompts (TOFU + 2FA/PAM/Password Keyboard-Interactive) ---
 
     fun resolveHostKeyPrompt(trusted: Boolean) {
         val current = _hostKeyPrompt.value ?: return
@@ -319,10 +389,17 @@ class TerminalSessionManager(
         _hostKeyPrompt.value = null
     }
 
-    private suspend fun verifyHostKeyInteractive(prompt: HostKeyVerificationPrompt): Boolean {
-        _hostKeyPrompt.value = prompt
-        return prompt.decision.await()
-    }
+    private suspend fun verifyHostKeyInteractive(prompt: HostKeyVerificationPrompt): Boolean =
+        hostKeyPromptMutex.withLock {
+            _hostKeyPrompt.value = prompt
+            try {
+                prompt.decision.await()
+            } finally {
+                if (_hostKeyPrompt.value === prompt) {
+                    _hostKeyPrompt.value = null
+                }
+            }
+        }
 
     fun resolveKeyboardInteractivePrompt(answers: Array<String>?) {
         val current = _keyboardInteractivePrompt.value ?: return
@@ -330,10 +407,17 @@ class TerminalSessionManager(
         _keyboardInteractivePrompt.value = null
     }
 
-    private suspend fun handleKeyboardInteractive(prompt: KeyboardInteractivePrompt): Array<String>? {
-        _keyboardInteractivePrompt.value = prompt
-        return prompt.response.await()
-    }
+    private suspend fun handleKeyboardInteractive(prompt: KeyboardInteractivePrompt): Array<String>? =
+        kbdIntPromptMutex.withLock {
+            _keyboardInteractivePrompt.value = prompt
+            try {
+                prompt.response.await()
+            } finally {
+                if (_keyboardInteractivePrompt.value === prompt) {
+                    _keyboardInteractivePrompt.value = null
+                }
+            }
+        }
 
     // --- Terminal Sessions ---
 
@@ -356,13 +440,22 @@ class TerminalSessionManager(
         _activeTerminalTabId.value = tabId
         syncForegroundService()
 
-        scope.launch {
+        runtime.connectJob = scope.launch {
             try {
-                val transport = SshConnectionEngine.openLocalShell(appContext)
+                val transport = SshConnectionEngine.openLocalShell(appContext, defaultTerminalType)
+                if (!runtimes.containsKey(tabId)) {
+                    transport.close()
+                    return@launch
+                }
                 runtime.transport = transport
+                runtime.startWriter(scope) {
+                    runCatching { transport.close() }
+                }
                 updateTabStatus(tabId, SessionStatus.CONNECTED, null)
                 runtime.emulator.feedLocalText("TermiusX Local Shell (/system/bin/sh)\n")
                 startReaderLoop(tabId, runtime, isTelnet = false, isResilient = false, fallbackThemeId = themeId)
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
                 updateTabStatus(tabId, SessionStatus.ERROR, t.message ?: "Local shell failed")
                 runtime.emulator.feedLocalText("\r\n[Error: ${t.message}]\r\n")
@@ -400,7 +493,7 @@ class TerminalSessionManager(
         _activeTerminalTabId.value = tabId
         syncForegroundService()
 
-        scope.launch {
+        runtime.connectJob = scope.launch {
             connectHostIntoRuntime(tabId, runtime, host, defaultThemeId)
         }
         return tabId
@@ -419,7 +512,8 @@ class TerminalSessionManager(
         tabId: String,
         runtime: LiveTerminalRuntime,
         host: HostEntity,
-        defaultThemeId: String
+        defaultThemeId: String,
+        resilientAttempt: Int = 0
     ) {
         try {
             val resolved = repository.resolveHostConfig(host, defaultThemeId)
@@ -443,30 +537,69 @@ class TerminalSessionManager(
                     runtime.emulator.feedLocalText("Connecting via Telnet to ${host.address}:${resolved.effectivePort}...\n")
                     SshConnectionEngine.openTelnet(host.address, resolved.effectivePort, host.connectTimeoutSec)
                 }
-                ConnectionProtocol.LOCAL -> SshConnectionEngine.openLocalShell(appContext)
+                ConnectionProtocol.LOCAL -> SshConnectionEngine.openLocalShell(appContext, defaultTerminalType)
                 ConnectionProtocol.SSH, ConnectionProtocol.RESILIENT_SSH -> {
-                    runtime.emulator.feedLocalText(
-                        "Connecting to ${resolved.effectiveUsername}@${host.address}:${resolved.effectivePort}...\n"
-                    )
+                    if (resilientAttempt == 0) {
+                        runtime.emulator.feedLocalText(
+                            "Connecting to ${resolved.effectiveUsername}@${host.address}:${resolved.effectivePort}...\n"
+                        )
+                    }
                     SshConnectionEngine.openSshShell(
                         config = resolved,
                         repository = repository,
                         fallbackThemeId = defaultThemeId,
                         cols = snap.cols,
                         rows = snap.rows,
+                        terminalType = defaultTerminalType,
                         defaultCompression = defaultCompressionEnabled,
+                        defaultKeepAliveIntervalSec = defaultKeepAliveIntervalSec,
+                        defaultKeepAliveMaxCount = defaultKeepAliveMaxCount,
                         onVerifyHostKey = { prompt -> verifyHostKeyInteractive(prompt) },
-                        onKeyboardInteractive = { prompt -> handleKeyboardInteractive(prompt) }
+                        onKeyboardInteractive = { prompt -> handleKeyboardInteractive(prompt) },
+                        onBannerMessage = { banner ->
+                            runtime.emulator.feedLocalText("\r\n$banner\r\n")
+                        }
                     )
                 }
             }
 
+            // Tab may have been closed while SSH handshake was in flight
+            if (!runtimes.containsKey(tabId)) {
+                transport.close()
+                return
+            }
+
             runtime.transport = transport
+            runtime.allowAutoReconnect = true
+
+            // Sync latest measured UI viewport PTY size immediately after transport connects
+            val latestSnap = runtime.emulator.snapshot.value
+            transport.resizePty(latestSnap.cols, latestSnap.rows)
+
+            runtime.startWriter(scope) {
+                // Broken pipe / dead TCP socket detected on write -> close to wake reader loop
+                runCatching { transport.close() }
+            }
+
             updateTabStatus(tabId, SessionStatus.CONNECTED, null)
 
             // Auto-start port forwards bound to this host when SSH connects
             if (host.id > 0 && (resolved.protocol == ConnectionProtocol.SSH || resolved.protocol == ConnectionProtocol.RESILIENT_SSH)) {
                 launchAutoStartTunnels(host.id, defaultThemeId)
+                // Lightweight background OS detection (matching Termius OSTypeExecCommand)
+                if (host.osIcon == "linux" && transport is com.termiusx.ssh.SshTransport) {
+                    scope.launch {
+                        val detected = transport.detectRemoteOs()
+                        if (!detected.isNullOrBlank() && detected != host.osIcon) {
+                            val fresh = repository.getHostById(host.id) ?: return@launch
+                            if (fresh.osIcon == "linux") {
+                                val updated = fresh.copy(osIcon = detected)
+                                repository.saveHost(updated, rawPassword = null, rawProxyPassword = null)
+                                runtime.sourceHost = updated
+                            }
+                        }
+                    }
+                }
             }
 
             startReaderLoop(
@@ -476,10 +609,29 @@ class TerminalSessionManager(
                 isResilient = resolved.protocol == ConnectionProtocol.RESILIENT_SSH,
                 fallbackThemeId = defaultThemeId
             )
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
+            if (!runtimes.containsKey(tabId)) return
+            val isResilient = host.protocol == ConnectionProtocol.RESILIENT_SSH.name
             val msg = SshConnectionEngine.formatConnectionError(t)
-            updateTabStatus(tabId, SessionStatus.ERROR, msg)
-            runtime.emulator.feedLocalText("\r\n\u001B[31m[Connection Error: $msg]\u001B[0m\r\n")
+            val isAuthOrKeyRejection = "authentication" in msg.lowercase() || "host key" in msg.lowercase()
+            if (isAuthOrKeyRejection) {
+                runtime.allowAutoReconnect = false
+            }
+            if (isResilient && resilientAttempt in 1..4 && !isAuthOrKeyRejection) {
+                val nextAttempt = resilientAttempt + 1
+                val backoffMs = minOf(1500L * (1 shl (resilientAttempt - 1)), 15_000L)
+                updateTabStatus(tabId, SessionStatus.RECONNECTING, "Retrying ($nextAttempt/5)...")
+                runtime.emulator.feedLocalText("\r\n\u001B[33m[Reconnect failed: $msg — retry $nextAttempt/5 in ${backoffMs / 1000}s]\u001B[0m\r\n")
+                delay(backoffMs)
+                if (runtimes.containsKey(tabId)) {
+                    connectHostIntoRuntime(tabId, runtime, host, defaultThemeId, resilientAttempt = nextAttempt)
+                }
+            } else {
+                updateTabStatus(tabId, SessionStatus.ERROR, msg)
+                runtime.emulator.feedLocalText("\r\n\u001B[31m[Connection Error: $msg]\u001B[0m\r\n")
+            }
         }
     }
 
@@ -487,7 +639,7 @@ class TerminalSessionManager(
         scope.launch {
             val rules = repository.getAutoStartTunnelsForHost(hostId)
             rules.forEach { rule ->
-                if (!tunnelHandles.containsKey(rule.id)) {
+                if (!tunnelHandles.containsKey(rule.id) && rule.id !in startingTunnels) {
                     toggleTunnel(rule, defaultThemeId) {}
                 }
             }
@@ -521,13 +673,16 @@ class TerminalSessionManager(
                 val isRec = _terminalTabs.value.firstOrNull { it.id == tabId }?.isRecordingLog == true
                 if (isRec) {
                     val buf = runtimeRef?.transcriptBuffer
-                    if (buf != null && buf.length < 300_000) {
-                        buf.appendLine(line)
+                    if (buf != null && buf.length < 400_000) {
+                        synchronized(buf) { buf.appendLine(line) }
                     }
                 }
             },
             onDeviceResponse = { resp ->
                 runtimeRef?.sendBytes(resp)
+            },
+            onClipboardCopy = { text ->
+                onClipboardCopyCallback(text)
             }
         )
         runtimeRef = LiveTerminalRuntime(
@@ -561,12 +716,19 @@ class TerminalSessionManager(
             val transport = runtime.transport ?: return@launch
             val inp = transport.inputStream
             val buf = ByteArray(16384)
+            val telnetIac = if (isTelnet) {
+                TelnetIacProcessor(
+                    terminalType = defaultTerminalType,
+                    onRequestNaws = { (transport as? TelnetTransport)?.sendCurrentNaws() }
+                )
+            } else null
+
             try {
                 while (isActive) {
                     val read = inp.read(buf)
                     if (read <= 0) break
-                    if (isTelnet) {
-                        val cleaned = stripAndReplyTelnetIac(buf, read, transport.outputStream)
+                    if (telnetIac != null) {
+                        val cleaned = telnetIac.process(buf, read, transport.outputStream)
                         if (cleaned.isNotEmpty()) {
                             runtime.emulator.feedBytes(cleaned, cleaned.size)
                         }
@@ -581,48 +743,24 @@ class TerminalSessionManager(
                 runtime.flushJob?.cancel()
             }
 
-            if (isResilient && runtime.resolvedConfig != null && runtimes.containsKey(tabId)) {
-                updateTabStatus(tabId, SessionStatus.RECONNECTING, "Network dropped — reconnecting...")
-                runtime.emulator.feedLocalText("\r\n\u001B[33m[Resilient SSH: Reconnecting...]\u001B[0m\r\n")
-                delay(1800)
+            if (!runtimes.containsKey(tabId)) return@launch
+
+            val cleanExit = transport.isCleanRemoteExit()
+            if (isResilient && !cleanExit && runtime.resolvedConfig != null) {
+                updateTabStatus(tabId, SessionStatus.RECONNECTING, "Network dropped — reconnecting (1/5)...")
+                runtime.emulator.feedLocalText("\r\n\u001B[33m[Resilient SSH: Reconnecting (1/5)...]\u001B[0m\r\n")
+                delay(1500)
+                if (!runtimes.containsKey(tabId)) return@launch
                 val host = runtime.resolvedConfig!!.host
                 runCatching { transport.close() }
-                connectHostIntoRuntime(tabId, runtime, host, fallbackThemeId)
+                runtime.connectJob = scope.launch {
+                    connectHostIntoRuntime(tabId, runtime, host, fallbackThemeId, resilientAttempt = 1)
+                }
             } else {
                 updateTabStatus(tabId, SessionStatus.DISCONNECTED, null)
                 runtime.emulator.feedLocalText("\r\n\u001B[90m[Session disconnected]\u001B[0m\r\n")
             }
         }
-    }
-
-    private fun stripAndReplyTelnetIac(buf: ByteArray, len: Int, out: OutputStream): ByteArray {
-        val clean = java.io.ByteArrayOutputStream(len)
-        var i = 0
-        while (i < len) {
-            val b = buf[i].toInt() and 0xFF
-            if (b == 255 && i + 2 < len) {
-                val cmd = buf[i + 1].toInt() and 0xFF
-                val opt = buf[i + 2].toInt() and 0xFF
-                if (cmd == 253) {
-                    val replyCmd = if (opt == 31) 251 else 252
-                    runCatching {
-                        out.write(byteArrayOf(255.toByte(), replyCmd.toByte(), opt.toByte()))
-                        out.flush()
-                    }
-                } else if (cmd == 251) {
-                    val replyCmd = if (opt == 1 || opt == 3) 253 else 254
-                    runCatching {
-                        out.write(byteArrayOf(255.toByte(), replyCmd.toByte(), opt.toByte()))
-                        out.flush()
-                    }
-                }
-                i += 3
-            } else {
-                clean.write(b)
-                i++
-            }
-        }
-        return clean.toByteArray()
     }
 
     private fun resolveTargetTabIds(primaryTabId: String): List<String> {
@@ -636,26 +774,28 @@ class TerminalSessionManager(
 
     private fun trackCommandInput(runtime: LiveTerminalRuntime, text: String) {
         val buf = runtime.inputLineBuffer
-        for (ch in text) {
-            when (ch) {
-                '\r', '\n' -> {
-                    val cmd = buf.toString().trim()
-                    buf.setLength(0)
-                    if (cmd.length in 2..200 && !cmd.startsWith(" ")) {
-                        scope.launch {
-                            repository.recordCommandHistory(cmd, runtime.hostId)
+        synchronized(buf) {
+            for (ch in text) {
+                when (ch) {
+                    '\r', '\n' -> {
+                        val cmd = buf.toString().trim()
+                        buf.setLength(0)
+                        if (cmd.length in 2..200 && !cmd.startsWith(" ")) {
+                            scope.launch {
+                                repository.recordCommandHistory(cmd, runtime.hostId)
+                            }
                         }
                     }
-                }
-                '\u0008', '\u007F' -> {
-                    if (buf.isNotEmpty()) buf.deleteCharAt(buf.length - 1)
-                }
-                '\u0003', '\u0015', '\u0004' -> { // Ctrl+C, Ctrl+U, Ctrl+D
-                    buf.setLength(0)
-                }
-                else -> {
-                    if (ch >= ' ' && buf.length < 256) {
-                        buf.append(ch)
+                    '\u0008', '\u007F' -> {
+                        if (buf.isNotEmpty()) buf.deleteCharAt(buf.length - 1)
+                    }
+                    '\u0003', '\u0015', '\u0004' -> { // Ctrl+C, Ctrl+U, Ctrl+D
+                        buf.setLength(0)
+                    }
+                    else -> {
+                        if (ch >= ' ' && buf.length < 256) {
+                            buf.append(ch)
+                        }
                     }
                 }
             }
@@ -663,6 +803,7 @@ class TerminalSessionManager(
     }
 
     fun sendToTerminal(tabId: String, text: String, recordHistory: Boolean = false) {
+        if (text.isEmpty()) return
         val targets = resolveTargetTabIds(tabId)
         if (recordHistory) {
             val trimmed = text.trim()
@@ -673,26 +814,24 @@ class TerminalSessionManager(
         } else if (!text.startsWith("\u001B")) {
             runtimes[tabId]?.let { trackCommandInput(it, text) }
         }
-        scope.launch {
-            targets.forEach { id ->
-                runtimes[id]?.sendText(text)
-            }
+        // Enqueue synchronously into each runtime's FIFO Channel so keystroke order is 100% preserved
+        targets.forEach { id ->
+            runtimes[id]?.sendText(text)
         }
     }
 
     fun pasteToTerminal(tabId: String, text: String) {
         if (text.isEmpty()) return
         val targets = resolveTargetTabIds(tabId)
-        scope.launch {
-            targets.forEach { id ->
-                val rt = runtimes[id] ?: return@forEach
-                val payload = if (rt.emulator.isBracketedPasteEnabled()) {
-                    "\u001B[200~$text\u001B[201~"
-                } else {
-                    text
-                }
-                rt.sendText(payload)
+        val normalized = text.replace("\r\n", "\r").replace("\n", "\r")
+        targets.forEach { id ->
+            val rt = runtimes[id] ?: return@forEach
+            val payload = if (rt.emulator.isBracketedPasteEnabled()) {
+                "\u001B[200~$normalized\u001B[201~"
+            } else {
+                normalized
             }
+            rt.sendText(payload)
         }
     }
 
@@ -703,33 +842,67 @@ class TerminalSessionManager(
         alt: Boolean = false
     ) {
         val targets = resolveTargetTabIds(tabId)
-        scope.launch {
-            targets.forEach { id ->
-                val rt = runtimes[id] ?: return@forEach
-                val code = when (direction) {
-                    ArrowDirection.UP -> "A"
-                    ArrowDirection.DOWN -> "B"
-                    ArrowDirection.RIGHT -> "C"
-                    ArrowDirection.LEFT -> "D"
-                }
-                val sequence = if (ctrl || alt) {
-                    val mod = 1 + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
-                    "\u001B[1;$mod$code"
-                } else {
-                    val prefix = if (rt.emulator.isApplicationCursorKeys()) "\u001BO" else "\u001B["
-                    prefix + code
-                }
-                rt.sendText(sequence)
-            }
+        val code = when (direction) {
+            ArrowDirection.UP -> "A"
+            ArrowDirection.DOWN -> "B"
+            ArrowDirection.RIGHT -> "C"
+            ArrowDirection.LEFT -> "D"
         }
+        targets.forEach { id ->
+            val rt = runtimes[id] ?: return@forEach
+            val sequence = if (ctrl || alt) {
+                val mod = 1 + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
+                "\u001B[1;$mod$code"
+            } else {
+                val prefix = if (rt.emulator.isApplicationCursorKeys()) "\u001BO" else "\u001B["
+                prefix + code
+            }
+            rt.sendText(sequence)
+        }
+    }
+
+    /**
+     * Sends SGR (1006) or X10 mouse click event when the remote TUI (`tmux`, `htop`, `vim`, `mc`)
+     * has enabled terminal mouse reporting.
+     */
+    fun sendMouseClick(tabId: String, col1Based: Int, row1Based: Int, button: Int = 0) {
+        sendMouseEvent(tabId, button, col1Based, row1Based, pressed = true)
+        sendMouseEvent(tabId, button, col1Based, row1Based, pressed = false)
+    }
+
+    fun sendMouseEvent(tabId: String, button: Int, col1Based: Int, row1Based: Int, pressed: Boolean) {
+        val rt = runtimes[tabId] ?: return
+        if (!rt.emulator.isMouseReportingEnabled()) return
+        val c = col1Based.coerceAtLeast(1)
+        val r = row1Based.coerceAtLeast(1)
+        if (rt.emulator.isSgrMouseMode()) {
+            val suffix = if (pressed) 'M' else 'm'
+            rt.sendText("\u001B[<$button;$c;$r$suffix")
+        } else if (c <= 223 && r <= 223) {
+            val code = if (pressed) button else 3
+            val payload = byteArrayOf(
+                0x1B, '['.code.toByte(), 'M'.code.toByte(),
+                (32 + code).toByte(), (32 + c).toByte(), (32 + r).toByte()
+            )
+            rt.sendBytes(payload)
+        }
+    }
+
+    fun sendMouseWheel(tabId: String, up: Boolean, col1Based: Int, row1Based: Int) {
+        val button = if (up) 64 else 65
+        sendMouseEvent(tabId, button, col1Based, row1Based, pressed = true)
+    }
+
+    fun sendFocusEvent(tabId: String, focused: Boolean) {
+        val rt = runtimes[tabId] ?: return
+        if (!rt.emulator.isFocusReportingEnabled()) return
+        rt.sendText(if (focused) "\u001B[I" else "\u001B[O")
     }
 
     fun sendBytesToTerminal(tabId: String, bytes: ByteArray) {
         val targets = resolveTargetTabIds(tabId)
-        scope.launch {
-            targets.forEach { id ->
-                runtimes[id]?.sendBytes(bytes)
-            }
+        targets.forEach { id ->
+            runtimes[id]?.sendBytes(bytes)
         }
     }
 
@@ -738,10 +911,8 @@ class TerminalSessionManager(
         if (trimmed.isNotEmpty()) {
             scope.launch { repository.recordCommandHistory(trimmed, null) }
         }
-        scope.launch {
-            tabIds.forEach { id ->
-                runtimes[id]?.sendText(text)
-            }
+        tabIds.forEach { id ->
+            runtimes[id]?.sendText(text)
         }
     }
 
@@ -766,16 +937,24 @@ class TerminalSessionManager(
     fun reconnectTerminalTab(tabId: String, fallbackThemeId: String) {
         val tab = _terminalTabs.value.firstOrNull { it.id == tabId } ?: return
         val runtime = runtimes[tabId] ?: return
-        runtime.close()
+        runtime.allowAutoReconnect = true
+        runtime.cancelJobsAndTransport()
         if (tab.protocol == ConnectionProtocol.LOCAL) {
             updateTabStatus(tabId, SessionStatus.CONNECTING, null)
-            scope.launch {
+            runtime.connectJob = scope.launch {
                 try {
-                    val transport = SshConnectionEngine.openLocalShell(appContext)
+                    val transport = SshConnectionEngine.openLocalShell(appContext, defaultTerminalType)
+                    if (!runtimes.containsKey(tabId)) {
+                        transport.close()
+                        return@launch
+                    }
                     runtime.transport = transport
+                    runtime.startWriter(scope) { runCatching { transport.close() } }
                     updateTabStatus(tabId, SessionStatus.CONNECTED, null)
                     runtime.emulator.feedLocalText("\r\nTermiusX Local Shell (/system/bin/sh)\n")
                     startReaderLoop(tabId, runtime, false, false, fallbackThemeId)
+                } catch (c: CancellationException) {
+                    throw c
                 } catch (t: Throwable) {
                     updateTabStatus(tabId, SessionStatus.ERROR, t.message ?: "Local shell failed")
                 }
@@ -783,7 +962,7 @@ class TerminalSessionManager(
         } else {
             val host = runtime.resolvedConfig?.host ?: runtime.sourceHost ?: return
             updateTabStatus(tabId, SessionStatus.CONNECTING, null)
-            scope.launch {
+            runtime.connectJob = scope.launch {
                 connectHostIntoRuntime(tabId, runtime, host, fallbackThemeId)
             }
         }
@@ -795,7 +974,18 @@ class TerminalSessionManager(
         _broadcastTabIds.update { it - tabId }
         if (runtime != null) {
             if (tab?.isRecordingLog == true) {
-                val fullLog = runtime.emulator.fullTranscriptText()
+                val recordedPrefix = synchronized(runtime.transcriptBuffer) {
+                    runtime.transcriptBuffer.toString()
+                }
+                val screenTail = runtime.emulator.activeScreenPlainText()
+                val fullLog = if (recordedPrefix.isNotBlank()) {
+                    buildString {
+                        append(recordedPrefix)
+                        if (screenTail.isNotBlank()) append(screenTail)
+                    }
+                } else {
+                    runtime.emulator.fullTranscriptText()
+                }
                 if (fullLog.isNotBlank()) {
                     scope.launch {
                         repository.saveSessionLog(
@@ -849,6 +1039,8 @@ class TerminalSessionManager(
                                 fallbackThemeId = defaultThemeId,
                                 command = command,
                                 defaultCompression = defaultCompressionEnabled,
+                                defaultKeepAliveIntervalSec = defaultKeepAliveIntervalSec,
+                                defaultKeepAliveMaxCount = defaultKeepAliveMaxCount,
                                 onVerifyHostKey = { prompt -> verifyHostKeyInteractive(prompt) },
                                 onKeyboardInteractive = { prompt -> handleKeyboardInteractive(prompt) }
                             )
@@ -919,20 +1111,28 @@ class TerminalSessionManager(
             return existing.id
         }
 
-        val tabId = "sftp_${UUID.randomUUID()}"
-        val tab = SftpTabState(
-            id = tabId,
-            hostId = host.id,
-            hostLabel = host.label.ifBlank { host.address },
-            hostAddress = host.address,
-            currentPath = initialPath?.ifBlank { "/" } ?: "/",
-            isLoading = true
-        )
-        _sftpTabs.update { it + tab }
+        val tabId = existing?.id ?: "sftp_${UUID.randomUUID()}"
+        sftpHosts[tabId] = host
+        if (existing == null) {
+            val tab = SftpTabState(
+                id = tabId,
+                hostId = host.id,
+                hostLabel = host.label.ifBlank { host.address },
+                hostAddress = host.address,
+                currentPath = initialPath?.ifBlank { "/" } ?: "/",
+                isLoading = true
+            )
+            _sftpTabs.update { it + tab }
+        } else {
+            _sftpTabs.update { list ->
+                list.map { if (it.id == tabId) it.copy(isLoading = true, errorMessage = null) else it }
+            }
+        }
         _activeSftpTabId.value = tabId
         syncForegroundService()
 
-        scope.launch {
+        sftpConnectJobs.remove(tabId)?.cancel()
+        sftpConnectJobs[tabId] = scope.launch {
             try {
                 val resolved = repository.resolveHostConfig(host, defaultThemeId)
                 val (chain, primary) = SshConnectionEngine.openSshSessionChain(
@@ -940,6 +1140,8 @@ class TerminalSessionManager(
                     repository = repository,
                     fallbackThemeId = defaultThemeId,
                     defaultCompression = defaultCompressionEnabled,
+                    defaultKeepAliveIntervalSec = defaultKeepAliveIntervalSec,
+                    defaultKeepAliveMaxCount = defaultKeepAliveMaxCount,
                     onVerifyHostKey = { prompt -> verifyHostKeyInteractive(prompt) },
                     onKeyboardInteractive = { prompt -> handleKeyboardInteractive(prompt) }
                 )
@@ -952,9 +1154,14 @@ class TerminalSessionManager(
                     throw t
                 }
                 val sftp = SftpClientSession(chain, primary, channel)
-                sftpSessions[tabId] = sftp
+                // If tab was closed while connecting, immediately release the SSH chain
+                if (_sftpTabs.value.none { it.id == tabId }) {
+                    sftp.close()
+                    return@launch
+                }
+                sftpSessions.put(tabId, sftp)?.close()
                 val startDir = if (!initialPath.isNullOrBlank() && sftp.exists(initialPath)) {
-                    initialPath
+                    sftp.normalizeDir(initialPath)
                 } else {
                     sftp.pwd()
                 }
@@ -969,6 +1176,8 @@ class TerminalSessionManager(
                         ) else it
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
                 val msg = SshConnectionEngine.formatConnectionError(t)
                 _sftpTabs.update { list ->
@@ -979,37 +1188,58 @@ class TerminalSessionManager(
                         ) else it
                     }
                 }
+            } finally {
+                sftpConnectJobs.remove(tabId)
             }
         }
         return tabId
     }
 
+    fun reconnectSftpTab(tabId: String, defaultThemeId: String) {
+        val host = sftpHosts[tabId] ?: return
+        val tab = _sftpTabs.value.firstOrNull { it.id == tabId }
+        sftpSessions.remove(tabId)?.close()
+        openSftpSession(host, defaultThemeId, tab?.currentPath)
+    }
+
     fun navigateSftp(tabId: String, path: String) {
-        val sftp = sftpSessions[tabId] ?: return
+        val sftp = sftpSessions[tabId]
+        if (sftp == null || !sftp.isConnected()) {
+            val host = sftpHosts[tabId]
+            if (host != null) {
+                openSftpSession(host, defaultThemeIdProvider(), path)
+            } else {
+                setSftpError(tabId, "SFTP session disconnected.")
+            }
+            return
+        }
         _sftpTabs.update { list ->
             list.map { if (it.id == tabId) it.copy(isLoading = true, errorMessage = null) else it }
         }
         scope.launch {
             try {
-                val items = sftp.listDirectory(path)
+                val normalized = sftp.normalizeDir(path)
+                val items = sftp.listDirectory(normalized)
                 _sftpTabs.update { list ->
                     list.map {
                         if (it.id == tabId) it.copy(
-                            currentPath = path,
+                            currentPath = normalized,
                             files = items,
-                            isLoading = false
+                            isLoading = false,
+                            errorMessage = null
                         ) else it
                     }
                 }
             } catch (t: Throwable) {
-                _sftpTabs.update { list ->
-                    list.map {
-                        if (it.id == tabId) it.copy(
-                            isLoading = false,
-                            errorMessage = t.message ?: "Directory error"
-                        ) else it
-                    }
-                }
+                setSftpError(tabId, SshConnectionEngine.formatConnectionError(t))
+            }
+        }
+    }
+
+    private fun setSftpError(tabId: String, message: String) {
+        _sftpTabs.update { list ->
+            list.map {
+                if (it.id == tabId) it.copy(isLoading = false, errorMessage = message) else it
             }
         }
     }
@@ -1021,33 +1251,50 @@ class TerminalSessionManager(
     }
 
     fun sftpMkdir(tabId: String, folderName: String) {
+        val cleanName = folderName.trim()
+        if (cleanName.isEmpty() || cleanName.contains('/')) {
+            setSftpError(tabId, "Invalid folder name.")
+            return
+        }
         val tab = _sftpTabs.value.firstOrNull { it.id == tabId } ?: return
         val sftp = sftpSessions[tabId] ?: return
-        val newPath = sftp.joinRemotePath(tab.currentPath, folderName)
+        val newPath = sftp.joinRemotePath(tab.currentPath, cleanName)
         scope.launch {
             runCatching { sftp.mkdir(newPath) }
-            navigateSftp(tabId, tab.currentPath)
+                .onSuccess { navigateSftp(tabId, tab.currentPath) }
+                .onFailure { err -> setSftpError(tabId, "Create folder failed: ${err.message}") }
         }
     }
 
     fun sftpRename(tabId: String, item: SftpFileItem, newName: String) {
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty() || cleanName.contains('/')) {
+            setSftpError(tabId, "Invalid file name.")
+            return
+        }
         val tab = _sftpTabs.value.firstOrNull { it.id == tabId } ?: return
         val sftp = sftpSessions[tabId] ?: return
         val parent = item.fullPath.substringBeforeLast('/', "")
-        val newPath = if (parent.isEmpty()) "/$newName" else "$parent/$newName"
+        val newPath = if (parent.isEmpty()) "/$cleanName" else "$parent/$cleanName"
         scope.launch {
             runCatching { sftp.rename(item.fullPath, newPath) }
-            navigateSftp(tabId, tab.currentPath)
+                .onSuccess { navigateSftp(tabId, tab.currentPath) }
+                .onFailure { err -> setSftpError(tabId, "Rename failed: ${err.message}") }
         }
     }
 
     fun sftpChmod(tabId: String, item: SftpFileItem, octalString: String) {
         val tab = _sftpTabs.value.firstOrNull { it.id == tabId } ?: return
         val sftp = sftpSessions[tabId] ?: return
-        val mode = octalString.toIntOrNull(8) ?: return
+        val mode = octalString.trim().toIntOrNull(8)
+        if (mode == null) {
+            setSftpError(tabId, "Invalid octal permission mode.")
+            return
+        }
         scope.launch {
             runCatching { sftp.chmod(mode, item.fullPath) }
-            navigateSftp(tabId, tab.currentPath)
+                .onSuccess { navigateSftp(tabId, tab.currentPath) }
+                .onFailure { err -> setSftpError(tabId, "chmod failed: ${err.message}") }
         }
     }
 
@@ -1056,7 +1303,8 @@ class TerminalSessionManager(
         val sftp = sftpSessions[tabId] ?: return
         scope.launch {
             runCatching { sftp.delete(item.fullPath, item.isDirectory && !item.isSymlink) }
-            navigateSftp(tabId, tab.currentPath)
+                .onSuccess { navigateSftp(tabId, tab.currentPath) }
+                .onFailure { err -> setSftpError(tabId, "Delete failed: ${err.message}") }
         }
     }
 
@@ -1064,10 +1312,13 @@ class TerminalSessionManager(
         val tab = _sftpTabs.value.firstOrNull { it.id == tabId } ?: return
         val sftp = sftpSessions[tabId] ?: return
         scope.launch {
+            var firstError: String? = null
             items.forEach { item ->
                 runCatching { sftp.delete(item.fullPath, item.isDirectory && !item.isSymlink) }
+                    .onFailure { if (firstError == null) firstError = it.message }
             }
             navigateSftp(tabId, tab.currentPath)
+            firstError?.let { setSftpError(tabId, "Some items could not be deleted: $it") }
         }
     }
 
@@ -1264,6 +1515,8 @@ class TerminalSessionManager(
     }
 
     fun closeSftpTab(tabId: String) {
+        sftpConnectJobs.remove(tabId)?.cancel()
+        sftpHosts.remove(tabId)
         val sftp = sftpSessions.remove(tabId)
         scope.launch { sftp?.close() }
         _sftpTabs.update { list -> list.filterNot { it.id == tabId } }
@@ -1285,7 +1538,11 @@ class TerminalSessionManager(
             return
         }
 
+        // Prevent duplicate concurrent starts if user taps switch twice rapidly
+        if (!startingTunnels.add(rule.id)) return
+
         scope.launch {
+            var openedChain: List<com.jcraft.jsch.Session>? = null
             try {
                 val host = repository.getHostById(rule.hostId)
                     ?: error("Parent SSH host not found")
@@ -1295,28 +1552,48 @@ class TerminalSessionManager(
                     repository = repository,
                     fallbackThemeId = defaultThemeId,
                     defaultCompression = defaultCompressionEnabled,
+                    defaultKeepAliveIntervalSec = defaultKeepAliveIntervalSec,
+                    defaultKeepAliveMaxCount = defaultKeepAliveMaxCount,
                     onVerifyHostKey = { prompt -> verifyHostKeyInteractive(prompt) },
                     onKeyboardInteractive = { prompt -> handleKeyboardInteractive(prompt) }
                 )
-                val handle = TunnelEngine.startTunnel(rule, chain, primary)
+                openedChain = chain
+                val handle = TunnelEngine.startTunnel(
+                    rule = rule,
+                    sessionsChain = chain,
+                    primarySession = primary,
+                    onSessionDropped = {
+                        val removed = tunnelHandles.remove(rule.id)
+                        if (removed != null) {
+                            _activeTunnels.update { it - rule.id }
+                            syncForegroundService()
+                        }
+                    }
+                )
                 tunnelHandles[rule.id] = handle
                 _activeTunnels.update { it + (rule.id to true) }
                 syncForegroundService()
             } catch (t: Throwable) {
+                // Clean up SSH session chain if bind/forwarding failed after SSH connect
+                openedChain?.asReversed()?.forEach { runCatching { it.disconnect() } }
                 withContext(Dispatchers.Main) {
                     onError(SshConnectionEngine.formatConnectionError(t))
                 }
+            } finally {
+                startingTunnels.remove(rule.id)
             }
         }
     }
 
     fun disconnectAll() {
+        networkReconnectJob?.cancel()
         val termIds = _terminalTabs.value.map { it.id }
         termIds.forEach { closeTerminalTab(it) }
         val sftpIds = _sftpTabs.value.map { it.id }
         sftpIds.forEach { closeSftpTab(it) }
         val activeHandles = tunnelHandles.values.toList()
         tunnelHandles.clear()
+        startingTunnels.clear()
         _activeTunnels.value = emptyMap()
         _transfers.value.forEach { it.cancelFlag.set(true) }
         _broadcastTabIds.value = emptySet()

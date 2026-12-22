@@ -45,8 +45,10 @@ object SshSecurityInit {
         synchronized(this) {
             if (initialized) return
             runCatching {
+                // Remove Android's stripped system BC provider and append full BouncyCastle
+                // AFTER AndroidKeyStore & Conscrypt so keystore AES-GCM/ECDSA and TLS never break.
                 Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
-                Security.insertProviderAt(BouncyCastleProvider(), 1)
+                Security.addProvider(BouncyCastleProvider())
             }
             JSch.setConfig("StrictHostKeyChecking", "ask")
             initialized = true
