@@ -377,10 +377,103 @@ class VaultRepository(private val db: AppDatabase) {
         return VaultCrypto.encryptWithPassphrase(json, passphrase)
     }
 
+    sealed class BackupFileInspection {
+        data class PlainBackup(
+            val hostsCount: Int,
+            val keysCount: Int,
+            val snippetsCount: Int,
+            val groupsCount: Int
+        ) : BackupFileInspection()
+
+        data object PasswordProtected : BackupFileInspection()
+        data class Invalid(val reason: String) : BackupFileInspection()
+    }
+
+    suspend fun exportBackup(passphrase: String?): String {
+        val groupsList = groupDao.getAllOnce()
+        val hostsList = hostDao.getAllOnce().map { h ->
+            h.copy(
+                encryptedPassword = VaultCrypto.decrypt(h.encryptedPassword),
+                encryptedProxyPassword = VaultCrypto.decrypt(h.encryptedProxyPassword)
+            )
+        }
+        val keysList = keychainDao.getAllOnce()
+            .filter { it.entryType != KeychainEntryType.HARDWARE_KEY.name }
+            .map { k ->
+                KeychainBackupItem(
+                    id = k.id,
+                    label = k.label,
+                    entryType = k.entryType,
+                    username = k.username,
+                    algorithm = k.algorithm,
+                    publicKey = k.publicKey,
+                    fingerprintSha256 = k.fingerprintSha256,
+                    plaintextSecret = VaultCrypto.decrypt(k.encryptedSecret),
+                    plaintextPassphrase = VaultCrypto.decrypt(k.encryptedPassphrase),
+                    createdAt = k.createdAt
+                )
+            }
+        val payload = VaultBackupPayload(
+            groups = groupsList,
+            hosts = hostsList,
+            keychain = keysList,
+            snippets = snippetDao.getAllOnce(),
+            portForwards = portForwardDao.getAllOnce(),
+            knownHosts = knownHostDao.getAllOnce()
+        )
+        val json = moshi.adapter(VaultBackupPayload::class.java).toJson(payload)
+        return if (passphrase.isNullOrBlank()) {
+            json
+        } else {
+            VaultCrypto.encryptWithPassphrase(json, passphrase)
+        }
+    }
+
+    fun inspectBackupContent(content: String): BackupFileInspection {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) {
+            return BackupFileInspection.Invalid("This file is empty.")
+        }
+        if (trimmed.startsWith("TVAULT1:")) {
+            return BackupFileInspection.PasswordProtected
+        }
+        if (trimmed.startsWith("{")) {
+            val payload = runCatching {
+                moshi.adapter(VaultBackupPayload::class.java).fromJson(trimmed)
+            }.getOrNull()
+            if (payload != null) {
+                return BackupFileInspection.PlainBackup(
+                    hostsCount = payload.hosts.size,
+                    keysCount = payload.keychain.size,
+                    snippetsCount = payload.snippets.size,
+                    groupsCount = payload.groups.size
+                )
+            }
+        }
+        return BackupFileInspection.Invalid("This file doesn't look like a valid backup.")
+    }
+
+    suspend fun importBackup(content: String, passphrase: String?): Int {
+        val trimmed = content.trim()
+        val json = if (trimmed.startsWith("TVAULT1:")) {
+            val pass = passphrase?.takeIf { it.isNotEmpty() }
+                ?: error("Password required to unlock this backup")
+            runCatching { VaultCrypto.decryptWithPassphrase(trimmed, pass) }
+                .getOrElse { error("Wrong password or damaged backup file") }
+        } else {
+            trimmed
+        }
+        return importBackupJson(json)
+    }
+
     suspend fun importEncryptedBackup(encryptedContent: String, passphrase: String): Int {
         val json = VaultCrypto.decryptWithPassphrase(encryptedContent, passphrase)
+        return importBackupJson(json)
+    }
+
+    private suspend fun importBackupJson(json: String): Int {
         val payload = moshi.adapter(VaultBackupPayload::class.java).fromJson(json)
-            ?: error("Empty vault backup")
+            ?: error("Backup file is empty or unreadable")
 
         val existingGroups = groupDao.getAllOnce()
         val existingHosts = hostDao.getAllOnce()

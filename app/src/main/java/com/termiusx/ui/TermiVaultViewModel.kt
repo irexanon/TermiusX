@@ -635,30 +635,50 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
 
     // --- Encrypted Local Vault Export / Import ---
 
-    fun exportVaultToUri(uri: Uri, passphrase: String) {
+    fun exportVaultToUri(uri: Uri, passphrase: String?) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val payload = repository.exportEncryptedBackup(passphrase)
+                val payload = repository.exportBackup(passphrase)
                 val out = getApplication<Application>().contentResolver.openOutputStream(uri)
-                    ?: error("Cannot write to selected file")
+                    ?: error("Couldn't save to the chosen location")
                 out.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                _statusMessage.value = "Encrypted .tvault backup exported"
+                _statusMessage.value = if (passphrase.isNullOrBlank()) {
+                    "Backup saved successfully"
+                } else {
+                    "Password-locked backup saved"
+                }
             } catch (t: Throwable) {
-                _statusMessage.value = "Export failed: ${t.message}"
+                _statusMessage.value = "Couldn't save backup: ${t.message ?: "unknown error"}"
             }
         }
     }
 
-    fun importVaultFromUri(uri: Uri, passphrase: String) {
+    suspend fun inspectBackupUri(uri: Uri): com.termiusx.data.repository.VaultRepository.BackupFileInspection =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val inp = getApplication<Application>().contentResolver.openInputStream(uri)
+                    ?: return@runCatching com.termiusx.data.repository.VaultRepository.BackupFileInspection.Invalid("Couldn't open the selected file.")
+                val content = inp.bufferedReader().use { it.readText() }
+                repository.inspectBackupContent(content)
+            }.getOrElse {
+                com.termiusx.data.repository.VaultRepository.BackupFileInspection.Invalid("Couldn't read this file.")
+            }
+        }
+
+    fun importVaultFromUri(uri: Uri, passphrase: String?) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val inp = getApplication<Application>().contentResolver.openInputStream(uri)
-                    ?: error("Cannot read selected file")
+                    ?: error("Couldn't open the selected file")
                 val content = inp.bufferedReader().use { it.readText() }
-                val count = repository.importEncryptedBackup(content, passphrase)
-                _statusMessage.value = "Imported $count items"
+                val count = repository.importBackup(content, passphrase)
+                _statusMessage.value = if (count > 0) {
+                    "Restored $count item${if (count == 1) "" else "s"} safely"
+                } else {
+                    "Everything in this backup is already in your app"
+                }
             } catch (t: Throwable) {
-                _statusMessage.value = "Import failed: ${t.message}"
+                _statusMessage.value = t.message ?: "Couldn't restore backup"
             }
         }
     }

@@ -1,12 +1,9 @@
 package com.termiusx.ui.settings
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,16 +31,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FormatSize
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -56,14 +52,9 @@ import androidx.compose.material.icons.filled.ScreenLockPortrait
 import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Vibration
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WavingHand
 import androidx.compose.material.icons.filled.WifiProtectedSetup
@@ -99,7 +90,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -122,20 +112,21 @@ import com.termiusx.ui.theme.TerminalThemes
 private enum class SettingsPage {
     MAIN,
     KEYBOARD_GESTURES,
-    CUSTOMIZE_KEYBOARD
+    CUSTOMIZE_KEYBOARD,
+    BACKUP_RESTORE
 }
 
 private val autoLockOptions = listOf(
     0 to "Immediately",
     60 to "After 1 minute",
     300 to "After 5 minutes",
-    -1 to "On app launch only"
+    -1 to "Only when opening app"
 )
 
 private val scrollbackOptions = listOf(
-    2000 to "2,000 lines (Compact)",
+    2000 to "2,000 lines (Light)",
     4000 to "4,000 lines (Balanced)",
-    10000 to "10,000 lines (Deep)",
+    10000 to "10,000 lines (Large)",
     25000 to "25,000 lines (Maximum)"
 )
 
@@ -145,6 +136,9 @@ fun SettingsScreen(
     deviceSupportsBiometric: Boolean
 ) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val hosts by viewModel.hosts.collectAsStateWithLifecycle()
+    val keychain by viewModel.keychain.collectAsStateWithLifecycle()
+    val snippets by viewModel.snippets.collectAsStateWithLifecycle()
     val terminalTabs by viewModel.sessionManager.terminalTabs.collectAsStateWithLifecycle()
     val sftpTabs by viewModel.sessionManager.sftpTabs.collectAsStateWithLifecycle()
     val activeTunnels by viewModel.sessionManager.activeTunnels.collectAsStateWithLifecycle()
@@ -153,8 +147,6 @@ fun SettingsScreen(
     val context = LocalContext.current
 
     var currentPage by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
-    var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var showResetConfirm by remember { mutableStateOf(false) }
     var showAutoLockDialog by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
@@ -167,19 +159,6 @@ fun SettingsScreen(
         } else {
             SettingsPage.MAIN
         }
-    }
-
-    val exportCreator = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        pendingExportUri = uri
-    }
-    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        pendingImportUri = uri
-    }
-    val sshConfigImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) viewModel.importSshConfigFromUri(uri)
-    }
-    val sshConfigExportCreator = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        if (uri != null) viewModel.exportSshConfigToUri(uri)
     }
 
     AnimatedContent(
@@ -200,6 +179,9 @@ fun SettingsScreen(
             SettingsPage.MAIN -> MainSettingsDirectory(
                 prefs = prefs,
                 appName = appName,
+                hostsCount = hosts.size,
+                keysCount = keychain.size,
+                snippetsCount = snippets.size,
                 activeSessionCount = activeSessionCount,
                 deviceSupportsBiometric = deviceSupportsBiometric,
                 onDynamicColorChange = { viewModel.setDynamicColor(it) },
@@ -213,7 +195,7 @@ fun SettingsScreen(
                         val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                         context.startActivity(intent)
                     }.onFailure {
-                        viewModel.postMessage("Open Android Settings → Battery to allow unrestricted background SSH")
+                        viewModel.postMessage("Open Android Settings → Battery to keep sessions running")
                     }
                 },
                 onDisconnectAll = { viewModel.disconnectAllSessions() },
@@ -223,10 +205,7 @@ fun SettingsScreen(
                 onLockNow = { viewModel.lockVaultNow() },
                 onScreenPrivacyChange = { viewModel.setScreenPrivacy(it) },
                 onOpenTempScreenshotAllow = { showTempScreenshotDialog = true },
-                onExportBackup = { exportCreator.launch("vault_backup.tvault") },
-                onImportBackup = { importPicker.launch(arrayOf("*/*")) },
-                onImportSshConfig = { sshConfigImportPicker.launch(arrayOf("*/*")) },
-                onExportSshConfig = { sshConfigExportCreator.launch("ssh_config") },
+                onOpenBackupRestore = { currentPage = SettingsPage.BACKUP_RESTORE },
                 onReplayWelcome = { viewModel.replayOnboarding() },
                 onRequestReset = { showResetConfirm = true }
             )
@@ -240,6 +219,10 @@ fun SettingsScreen(
                 prefs = prefs,
                 viewModel = viewModel,
                 onBack = { currentPage = SettingsPage.KEYBOARD_GESTURES }
+            )
+            SettingsPage.BACKUP_RESTORE -> BackupRestoreSubScreen(
+                viewModel = viewModel,
+                onBack = { currentPage = SettingsPage.MAIN }
             )
         }
     }
@@ -326,38 +309,10 @@ fun SettingsScreen(
         )
     }
 
-    pendingExportUri?.let { uri ->
-        PassphrasePromptDialog(
-            title = "Export Backup",
-            description = "Choose a passphrase (at least 6 characters) to protect your backup file.",
-            confirmLabel = "Export",
-            requireConfirmation = true,
-            onDismiss = { pendingExportUri = null },
-            onConfirm = { pass ->
-                viewModel.exportVaultToUri(uri, pass)
-                pendingExportUri = null
-            }
-        )
-    }
-
-    pendingImportUri?.let { uri ->
-        PassphrasePromptDialog(
-            title = "Restore Backup",
-            description = "Enter the passphrase used when creating this backup file.",
-            confirmLabel = "Restore",
-            requireConfirmation = false,
-            onDismiss = { pendingImportUri = null },
-            onConfirm = { pass ->
-                viewModel.importVaultFromUri(uri, pass)
-                pendingImportUri = null
-            }
-        )
-    }
-
     if (showResetConfirm) {
         ConfirmDestructiveDialog(
-            title = "Reset Preferences?",
-            message = "This restores appearance, terminal font, cursor, gesture, and lock preferences to defaults. Your saved hosts, keys, and snippets will not be deleted.",
+            title = "Reset Settings?",
+            message = "This resets your colors, text size, gestures, and lock settings back to default. Your saved servers, keys, and snippets will stay safe.",
             confirmLabel = "Reset",
             onConfirm = { viewModel.resetPreferences() },
             onDismiss = { showResetConfirm = false }
@@ -369,6 +324,9 @@ fun SettingsScreen(
 private fun MainSettingsDirectory(
     prefs: UserPreferences,
     appName: String,
+    hostsCount: Int,
+    keysCount: Int,
+    snippetsCount: Int,
     activeSessionCount: Int,
     deviceSupportsBiometric: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
@@ -385,10 +343,7 @@ private fun MainSettingsDirectory(
     onLockNow: () -> Unit,
     onScreenPrivacyChange: (Boolean) -> Unit,
     onOpenTempScreenshotAllow: () -> Unit,
-    onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit,
-    onImportSshConfig: () -> Unit,
-    onExportSshConfig: () -> Unit,
+    onOpenBackupRestore: () -> Unit,
     onReplayWelcome: () -> Unit,
     onRequestReset: () -> Unit
 ) {
@@ -399,6 +354,15 @@ private fun MainSettingsDirectory(
     }
     val hasPin = prefs.appPinHash.isNotBlank()
     val lockActive = (prefs.biometricLockEnabled && deviceSupportsBiometric) || hasPin
+    val backupSummary = remember(hostsCount, keysCount, snippetsCount) {
+        val parts = buildList {
+            if (hostsCount > 0) add("$hostsCount ${if (hostsCount == 1) "server" else "servers"}")
+            if (keysCount > 0) add("$keysCount ${if (keysCount == 1) "key" else "keys"}")
+            if (snippetsCount > 0) add("$snippetsCount ${if (snippetsCount == 1) "snippet" else "snippets"}")
+        }
+        if (parts.isEmpty()) "Save or restore your servers & keys"
+        else "Save or restore ${parts.joinToString(", ")}"
+    }
 
     Column(
         modifier = Modifier
@@ -422,7 +386,7 @@ private fun MainSettingsDirectory(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Appearance, terminal controls, connections & vault security",
+                    text = "Theme, terminal, security & backups",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -439,8 +403,8 @@ private fun MainSettingsDirectory(
                     icon = Icons.Filled.ColorLens,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    title = "Dynamic Color",
-                    subtitle = "Match Material You dark accents to your wallpaper",
+                    title = "Match Wallpaper Colors",
+                    subtitle = "Tint app accents automatically from your wallpaper",
                     checked = prefs.dynamicColorEnabled,
                     onCheckedChange = onDynamicColorChange
                 )
@@ -454,8 +418,8 @@ private fun MainSettingsDirectory(
                     index = 0,
                     count = 3,
                     leadingContent = { MiniSchemeSwatch(scheme = activeScheme) },
-                    title = "Color Scheme",
-                    subtitle = "${activeScheme.name} · ${TerminalThemes.allThemes.size} themes",
+                    title = "Terminal Theme",
+                    subtitle = "${activeScheme.name} · ${TerminalThemes.allThemes.size} styles",
                     onClick = onOpenColorSchemes,
                     testTag = "btn_all_terminal_themes"
                 )
@@ -472,8 +436,8 @@ private fun MainSettingsDirectory(
                             shape = CircleShape
                         )
                     },
-                    title = "Typography & Cursor",
-                    subtitle = "${activeFont.displayName} · ${prefs.terminalFontSizeSp.toInt()}sp · ${prefs.cursorStyle.label}",
+                    title = "Text Size & Font",
+                    subtitle = "${activeFont.displayName} · ${prefs.terminalFontSizeSp.toInt()}pt · ${prefs.cursorStyle.label}",
                     onClick = onOpenTypography,
                     testTag = "btn_terminal_typography"
                 )
@@ -490,8 +454,8 @@ private fun MainSettingsDirectory(
                             shape = CircleShape
                         )
                     },
-                    title = "Keyboard, Gestures & Buffer",
-                    subtitle = "Scrollback ${prefs.scrollbackLines}, volume keys, shake, bell & logs",
+                    title = "Keyboard & Gestures",
+                    subtitle = "Shortcut bar, gestures, alerts & history",
                     onClick = onOpenKeyboardGestures,
                     testTag = "btn_keyboard_gestures"
                 )
@@ -499,8 +463,8 @@ private fun MainSettingsDirectory(
 
             Spacer(Modifier.height(22.dp))
 
-            // 3. CONNECTIONS & RELIABILITY
-            SectionHeading("Connections & Background", modifier = Modifier.padding(bottom = 8.dp))
+            // 3. CONNECTIONS
+            SectionHeading("Connections", modifier = Modifier.padding(bottom = 8.dp))
             val connCount = if (activeSessionCount > 0) 4 else 3
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 SettingsToggleRow(
@@ -509,8 +473,8 @@ private fun MainSettingsDirectory(
                     icon = Icons.Filled.WifiProtectedSetup,
                     iconBg = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    title = "Auto-Reconnect on Network Change",
-                    subtitle = "Recover dropped SSH sessions when switching Wi-Fi/5G",
+                    title = "Auto-Reconnect",
+                    subtitle = "Reconnect automatically when switching Wi-Fi or mobile data",
                     checked = prefs.autoReconnectOnNetworkChange,
                     onCheckedChange = onAutoReconnectChange
                 )
@@ -520,8 +484,8 @@ private fun MainSettingsDirectory(
                     icon = Icons.Filled.Compress,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    title = "Default SSH Compression",
-                    subtitle = "Enable zlib compression on slow cellular links",
+                    title = "Data Saver Mode",
+                    subtitle = "Compress connection data on slower mobile networks",
                     checked = prefs.defaultCompression,
                     onCheckedChange = onCompressionChange
                 )
@@ -538,8 +502,8 @@ private fun MainSettingsDirectory(
                             shape = CircleShape
                         )
                     },
-                    title = "Battery Optimization",
-                    subtitle = "Allow unrestricted background SSH & port tunnels",
+                    title = "Keep Running in Background",
+                    subtitle = "Prevent Android from closing open sessions",
                     onClick = onOpenBatterySettings,
                     testTag = "btn_battery_settings"
                 )
@@ -557,8 +521,8 @@ private fun MainSettingsDirectory(
                                 shape = CircleShape
                             )
                         },
-                        title = "Disconnect All Active Sessions",
-                        subtitle = "Close $activeSessionCount open terminal, SFTP & tunnel connections",
+                        title = "Disconnect All",
+                        subtitle = "Close $activeSessionCount active session${if (activeSessionCount == 1) "" else "s"}",
                         titleColor = MaterialTheme.colorScheme.error,
                         onClick = onDisconnectAll,
                         testTag = "btn_disconnect_all"
@@ -568,8 +532,8 @@ private fun MainSettingsDirectory(
 
             Spacer(Modifier.height(22.dp))
 
-            // 4. SECURITY & PRIVACY
-            SectionHeading("Security & Privacy", modifier = Modifier.padding(bottom = 8.dp))
+            // 4. PRIVACY & LOCK
+            SectionHeading("Privacy & Lock", modifier = Modifier.padding(bottom = 8.dp))
             val secItemsCount = 3 + (if (lockActive) 2 else 0) + (if (prefs.screenPrivacyEnabled) 1 else 0)
             var secIdx = 0
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -579,11 +543,11 @@ private fun MainSettingsDirectory(
                     icon = Icons.Filled.Fingerprint,
                     iconBg = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    title = "Biometric & Device Lock",
+                    title = "Fingerprint / Face Unlock",
                     subtitle = if (deviceSupportsBiometric) {
-                        "Require fingerprint, face, or device PIN on launch"
+                        "Use your phone lock to unlock the app"
                     } else {
-                        "Set up a screen lock in Android Settings or use App Passcode below"
+                        "Set up a phone screen lock first, or use an App PIN below"
                     },
                     checked = prefs.biometricLockEnabled && deviceSupportsBiometric,
                     enabled = deviceSupportsBiometric,
@@ -602,9 +566,9 @@ private fun MainSettingsDirectory(
                             shape = CircleShape
                         )
                     },
-                    title = "App Passcode",
-                    subtitle = if (hasPin) "Passcode enabled — tap to change or remove"
-                    else "Add a 4–6 digit passcode to lock the app",
+                    title = "App PIN Lock",
+                    subtitle = if (hasPin) "PIN is active — tap to change or remove"
+                    else "Set a 4–6 digit PIN to lock the app",
                     trailingBadge = if (hasPin) "ON" else null,
                     onClick = onOpenPinSetup,
                     testTag = "btn_vault_pin"
@@ -623,7 +587,7 @@ private fun MainSettingsDirectory(
                                 shape = CircleShape
                             )
                         },
-                        title = "Auto-Lock Timeout",
+                        title = "Lock Timer",
                         subtitle = autoLockLabel,
                         onClick = onOpenAutoLockPicker,
                         testTag = "btn_auto_lock_timeout"
@@ -635,8 +599,8 @@ private fun MainSettingsDirectory(
                     icon = Icons.Filled.ScreenshotMonitor,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    title = "Screen Capture Protection",
-                    subtitle = "Block screenshots & Recents previews",
+                    title = "Block Screenshots",
+                    subtitle = "Hide screens from screenshots & recent apps",
                     checked = prefs.screenPrivacyEnabled,
                     onCheckedChange = onScreenPrivacyChange
                 )
@@ -655,8 +619,8 @@ private fun MainSettingsDirectory(
                                 shape = CircleShape
                             )
                         },
-                        title = "Allow Screenshots Temporarily",
-                        subtitle = if (tempRemainingMin > 0) "Active (~$tempRemainingMin min left)" else "Pause protection for 5 or 15 minutes",
+                        title = "Pause Screenshot Block",
+                        subtitle = if (tempRemainingMin > 0) "Paused (~$tempRemainingMin min left)" else "Allow screenshots for 5 or 15 minutes",
                         onClick = onOpenTempScreenshotAllow,
                         testTag = "btn_temp_screenshot"
                     )
@@ -675,8 +639,8 @@ private fun MainSettingsDirectory(
                                 shape = CircleShape
                             )
                         },
-                        title = "Lock $appName Now",
-                        subtitle = "Lock the app immediately",
+                        title = "Lock App Now",
+                        subtitle = "Lock $appName right away",
                         onClick = onLockNow,
                         testTag = "btn_lock_now"
                     )
@@ -685,15 +649,15 @@ private fun MainSettingsDirectory(
 
             Spacer(Modifier.height(22.dp))
 
-            // 5. BACKUP & IMPORT
-            SectionHeading("Backup & Import", modifier = Modifier.padding(bottom = 8.dp))
+            // 5. BACKUP & APP
+            SectionHeading("Backup & App", modifier = Modifier.padding(bottom = 8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 SettingsNavigationRow(
                     index = 0,
-                    count = 6,
+                    count = 3,
                     leadingContent = {
                         ExpressiveIconMedallion(
-                            icon = Icons.Filled.Upload,
+                            icon = Icons.Filled.Backup,
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             size = 40.dp,
@@ -701,68 +665,14 @@ private fun MainSettingsDirectory(
                             shape = CircleShape
                         )
                     },
-                    title = "Export Encrypted Backup",
-                    subtitle = "Save hosts, keys & snippets (.tvault)",
-                    onClick = onExportBackup,
-                    testTag = "btn_export_vault"
+                    title = "Backup & Restore",
+                    subtitle = backupSummary,
+                    onClick = onOpenBackupRestore,
+                    testTag = "btn_open_backup_restore"
                 )
                 SettingsNavigationRow(
                     index = 1,
-                    count = 6,
-                    leadingContent = {
-                        ExpressiveIconMedallion(
-                            icon = Icons.Filled.Download,
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            size = 40.dp,
-                            iconSize = 20.dp,
-                            shape = CircleShape
-                        )
-                    },
-                    title = "Restore from Backup",
-                    subtitle = "Decrypt and merge a .tvault file",
-                    onClick = onImportBackup,
-                    testTag = "btn_import_vault"
-                )
-                SettingsNavigationRow(
-                    index = 2,
-                    count = 6,
-                    leadingContent = {
-                        ExpressiveIconMedallion(
-                            icon = Icons.Filled.Terminal,
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            size = 40.dp,
-                            iconSize = 20.dp,
-                            shape = CircleShape
-                        )
-                    },
-                    title = "Import OpenSSH Config",
-                    subtitle = "Parse hosts from a ~/.ssh/config file",
-                    onClick = onImportSshConfig,
-                    testTag = "btn_import_ssh_config"
-                )
-                SettingsNavigationRow(
-                    index = 3,
-                    count = 6,
-                    leadingContent = {
-                        ExpressiveIconMedallion(
-                            icon = Icons.Filled.Description,
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            size = 40.dp,
-                            iconSize = 20.dp,
-                            shape = CircleShape
-                        )
-                    },
-                    title = "Export OpenSSH Config",
-                    subtitle = "Generate a standard ~/.ssh/config file",
-                    onClick = onExportSshConfig,
-                    testTag = "btn_export_ssh_config"
-                )
-                SettingsNavigationRow(
-                    index = 4,
-                    count = 6,
+                    count = 3,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.WavingHand,
@@ -773,14 +683,14 @@ private fun MainSettingsDirectory(
                             shape = CircleShape
                         )
                     },
-                    title = "Replay Welcome Guide",
-                    subtitle = "Reopen interactive setup & theme picker",
+                    title = "Setup Guide",
+                    subtitle = "Reopen the quick welcome & theme walkthrough",
                     onClick = onReplayWelcome,
                     testTag = "btn_replay_welcome"
                 )
                 SettingsNavigationRow(
-                    index = 5,
-                    count = 6,
+                    index = 2,
+                    count = 3,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.RestartAlt,
@@ -791,8 +701,8 @@ private fun MainSettingsDirectory(
                             shape = CircleShape
                         )
                     },
-                    title = "Reset App Preferences",
-                    subtitle = "Restore theme, font & gesture defaults",
+                    title = "Reset Settings",
+                    subtitle = "Reset theme, text size & gestures (keeps servers)",
                     titleColor = MaterialTheme.colorScheme.error,
                     onClick = onRequestReset,
                     testTag = "btn_reset_preferences"
@@ -877,7 +787,6 @@ private fun KeyboardGesturesSubScreen(
     var showVolUpDialog by remember { mutableStateOf(false) }
     var showVolDownDialog by remember { mutableStateOf(false) }
     var showShakeDialog by remember { mutableStateOf(false) }
-    var showCustomKeysDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -911,7 +820,7 @@ private fun KeyboardGesturesSubScreen(
                     )
                 }
                 Text(
-                    text = "Keyboard, Gestures & Buffer",
+                    text = "Keyboard & Gestures",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground
@@ -928,8 +837,8 @@ private fun KeyboardGesturesSubScreen(
                     icon = Icons.Filled.TouchApp,
                     iconBg = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    title = "Double-Tap for Tab",
-                    subtitle = "Autocomplete commands with a quick double-tap",
+                    title = "Double-Tap to Autocomplete",
+                    subtitle = "Quick double-tap sends Tab to finish commands",
                     checked = prefs.doubleTapTabEnabled,
                     onCheckedChange = { viewModel.setDoubleTapTab(it) }
                 )
@@ -939,8 +848,8 @@ private fun KeyboardGesturesSubScreen(
                     icon = Icons.Filled.OpenWith,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    title = "Long-Press Trackpad",
-                    subtitle = "Hold and drag anywhere on terminal to move cursor",
+                    title = "Touchpad Cursor",
+                    subtitle = "Hold and drag anywhere on screen to move cursor",
                     checked = prefs.gestureTrackpadEnabled,
                     onCheckedChange = { viewModel.setGestureTrackpad(it) }
                 )
@@ -950,8 +859,8 @@ private fun KeyboardGesturesSubScreen(
                     icon = Icons.Filled.Pinch,
                     iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    title = "Pinch-to-Zoom",
-                    subtitle = "Resize terminal text using two fingers",
+                    title = "Pinch to Resize Text",
+                    subtitle = "Zoom terminal text in or out with two fingers",
                     checked = prefs.pinchZoomEnabled,
                     onCheckedChange = { viewModel.setPinchZoom(it) }
                 )
@@ -961,8 +870,8 @@ private fun KeyboardGesturesSubScreen(
                     icon = Icons.Filled.ScreenLockPortrait,
                     iconBg = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    title = "Keep Screen On",
-                    subtitle = "Prevent sleep while an active terminal is open",
+                    title = "Keep Screen Awake",
+                    subtitle = "Prevent your screen from turning off while working",
                     checked = prefs.keepScreenOn,
                     onCheckedChange = { viewModel.setKeepScreenOn(it) }
                 )
@@ -972,8 +881,8 @@ private fun KeyboardGesturesSubScreen(
                     icon = Icons.Filled.Keyboard,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    title = "Legacy Backspace (Ctrl+H)",
-                    subtitle = "Send ^H (0x08) instead of DEL (0x7F) for legacy shells",
+                    title = "Fix Backspace Key",
+                    subtitle = "Turn on if Backspace types strange symbols on older servers",
                     checked = prefs.legacyBackspace,
                     onCheckedChange = { viewModel.setLegacyBackspace(it) }
                 )
@@ -981,11 +890,11 @@ private fun KeyboardGesturesSubScreen(
 
             Spacer(Modifier.height(22.dp))
 
-            SectionHeading("Hardware Keys & Ribbon", modifier = Modifier.padding(bottom = 8.dp))
+            SectionHeading("Shortcut Bar & Buttons", modifier = Modifier.padding(bottom = 8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 SettingsNavigationRow(
                     index = 0,
-                    count = 5,
+                    count = 4,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.Keyboard,
@@ -996,14 +905,14 @@ private fun KeyboardGesturesSubScreen(
                             shape = CircleShape
                         )
                     },
-                    title = "Customize Extra Keyboard Bar",
-                    subtitle = "Reorder key groups, toggle signals, tmux & F-keys",
+                    title = "Edit Shortcut Bar",
+                    subtitle = "Show, hide, reorder keys or add custom symbols",
                     onClick = onOpenCustomizeKeyboard,
                     testTag = "btn_customize_keyboard"
                 )
                 SettingsNavigationRow(
                     index = 1,
-                    count = 5,
+                    count = 4,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.VolumeUp,
@@ -1014,13 +923,13 @@ private fun KeyboardGesturesSubScreen(
                             shape = CircleShape
                         )
                     },
-                    title = "Volume Up Action",
+                    title = "Volume Up Button",
                     subtitle = prefs.volumeUpAction.label,
                     onClick = { showVolUpDialog = true }
                 )
                 SettingsNavigationRow(
                     index = 2,
-                    count = 5,
+                    count = 4,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.VolumeUp,
@@ -1031,13 +940,13 @@ private fun KeyboardGesturesSubScreen(
                             shape = CircleShape
                         )
                     },
-                    title = "Volume Down Action",
+                    title = "Volume Down Button",
                     subtitle = prefs.volumeDownAction.label,
                     onClick = { showVolDownDialog = true }
                 )
                 SettingsNavigationRow(
                     index = 3,
-                    count = 5,
+                    count = 4,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.Smartphone,
@@ -1048,32 +957,15 @@ private fun KeyboardGesturesSubScreen(
                             shape = CircleShape
                         )
                     },
-                    title = "Shake Device Action",
+                    title = "Shake Phone Action",
                     subtitle = prefs.shakeAction.label,
                     onClick = { showShakeDialog = true }
-                )
-                SettingsNavigationRow(
-                    index = 4,
-                    count = 5,
-                    leadingContent = {
-                        ExpressiveIconMedallion(
-                            icon = Icons.Filled.Tune,
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            size = 40.dp,
-                            iconSize = 20.dp,
-                            shape = CircleShape
-                        )
-                    },
-                    title = "Custom Extra-Key Symbols",
-                    subtitle = prefs.customExtraKeys.ifBlank { "Default (|, ~, /, -, _, :, &&, >, {})" },
-                    onClick = { showCustomKeysDialog = true }
                 )
             }
 
             Spacer(Modifier.height(22.dp))
 
-            SectionHeading("Feedback & Alerts", modifier = Modifier.padding(bottom = 8.dp))
+            SectionHeading("Sound & Vibration", modifier = Modifier.padding(bottom = 8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 SettingsToggleRow(
                     index = 0,
@@ -1081,8 +973,8 @@ private fun KeyboardGesturesSubScreen(
                     icon = Icons.Filled.Vibration,
                     iconBg = MaterialTheme.colorScheme.primaryContainer,
                     iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    title = "Extra Keyboard Haptics",
-                    subtitle = "Tactile pulse on Esc, Tab, Ctrl, and arrow keys",
+                    title = "Shortcut Key Vibration",
+                    subtitle = "Light tap feedback when pressing Esc, Tab, Ctrl & arrows",
                     checked = prefs.hapticFeedback,
                     onCheckedChange = { viewModel.setHapticFeedback(it) }
                 )
@@ -1092,8 +984,8 @@ private fun KeyboardGesturesSubScreen(
                     icon = Icons.Filled.NotificationsActive,
                     iconBg = MaterialTheme.colorScheme.secondaryContainer,
                     iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    title = "Audible Terminal Bell",
-                    subtitle = "Play a short notification tone on terminal alerts",
+                    title = "Sound on Terminal Alert",
+                    subtitle = "Play a gentle beep when the server alerts you",
                     checked = prefs.audibleBell,
                     onCheckedChange = { viewModel.setAudibleBell(it) }
                 )
@@ -1103,8 +995,8 @@ private fun KeyboardGesturesSubScreen(
                     icon = Icons.Filled.Vibration,
                     iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    title = "Vibrate on Terminal Bell",
-                    subtitle = "Brief haptic buzz when remote emits BEL (\\a)",
+                    title = "Vibrate on Terminal Alert",
+                    subtitle = "Short buzz when a command finishes or alerts",
                     checked = prefs.bellVibration,
                     onCheckedChange = { viewModel.setBellVibration(it) }
                 )
@@ -1112,7 +1004,7 @@ private fun KeyboardGesturesSubScreen(
 
             Spacer(Modifier.height(22.dp))
 
-            SectionHeading("Buffer, History & Recording", modifier = Modifier.padding(bottom = 8.dp))
+            SectionHeading("History & Logs", modifier = Modifier.padding(bottom = 8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 SettingsNavigationRow(
                     index = 0,
@@ -1127,8 +1019,8 @@ private fun KeyboardGesturesSubScreen(
                             shape = CircleShape
                         )
                     },
-                    title = "Scrollback Buffer Size",
-                    subtitle = "${prefs.scrollbackLines} lines per session",
+                    title = "Terminal History Limit",
+                    subtitle = "Keep up to ${prefs.scrollbackLines} lines of output",
                     onClick = { showScrollbackDialog = true }
                 )
                 SettingsToggleRow(
@@ -1137,8 +1029,8 @@ private fun KeyboardGesturesSubScreen(
                     icon = Icons.Filled.Description,
                     iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                     iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    title = "Auto-Record Session Logs",
-                    subtitle = "Save closed terminal transcripts under Logs",
+                    title = "Auto-Save Session Logs",
+                    subtitle = "Save terminal output automatically when closed",
                     checked = prefs.autoRecordLogs,
                     onCheckedChange = { viewModel.setAutoRecordLogs(it) }
                 )
@@ -1155,8 +1047,8 @@ private fun KeyboardGesturesSubScreen(
                             shape = CircleShape
                         )
                     },
-                    title = "Clear Command History",
-                    subtitle = "Delete saved command autocomplete history",
+                    title = "Clear Typed Commands",
+                    subtitle = "Remove saved command suggestions",
                     titleColor = MaterialTheme.colorScheme.error,
                     onClick = { viewModel.clearCommandHistory() }
                 )
@@ -1168,7 +1060,7 @@ private fun KeyboardGesturesSubScreen(
 
     if (showScrollbackDialog) {
         OptionRadioDialog(
-            title = "Scrollback Buffer Size",
+            title = "Terminal History Limit",
             options = scrollbackOptions,
             selectedValue = prefs.scrollbackLines,
             onSelect = {
@@ -1181,7 +1073,7 @@ private fun KeyboardGesturesSubScreen(
 
     if (showVolUpDialog) {
         OptionRadioDialog(
-            title = "Volume Up Key Action",
+            title = "Volume Up Button",
             options = HardwareKeyAction.entries.map { it to it.label },
             selectedValue = prefs.volumeUpAction,
             onSelect = {
@@ -1194,7 +1086,7 @@ private fun KeyboardGesturesSubScreen(
 
     if (showVolDownDialog) {
         OptionRadioDialog(
-            title = "Volume Down Key Action",
+            title = "Volume Down Button",
             options = HardwareKeyAction.entries.map { it to it.label },
             selectedValue = prefs.volumeDownAction,
             onSelect = {
@@ -1207,7 +1099,7 @@ private fun KeyboardGesturesSubScreen(
 
     if (showShakeDialog) {
         OptionRadioDialog(
-            title = "Shake Gesture Action",
+            title = "Shake Phone Action",
             options = ShakeAction.entries.map { it to it.label },
             selectedValue = prefs.shakeAction,
             onSelect = {
@@ -1215,42 +1107,6 @@ private fun KeyboardGesturesSubScreen(
                 showShakeDialog = false
             },
             onDismiss = { showShakeDialog = false }
-        )
-    }
-
-    if (showCustomKeysDialog) {
-        var text by remember { mutableStateOf(prefs.customExtraKeys) }
-        AlertDialog(
-            onDismissRequest = { showCustomKeysDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(28.dp),
-            title = { Text("Custom Extra-Key Symbols", style = MaterialTheme.typography.headlineSmall) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Enter space-separated tokens to show on the terminal shortcut ribbon (leave empty for defaults).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        label = { Text("Tokens (e.g. ~ / | - _ : . && $)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.setCustomExtraKeys(text.trim())
-                        showCustomKeysDialog = false
-                    },
-                    shape = CircleShape
-                ) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showCustomKeysDialog = false }) { Text("Cancel") } }
         )
     }
 }
@@ -1557,90 +1413,10 @@ private fun AutoLockTimeoutDialog(
     onDismiss: () -> Unit
 ) {
     OptionRadioDialog(
-        title = "Auto-Lock Timeout",
+        title = "Lock Timer",
         options = autoLockOptions,
         selectedValue = currentSeconds,
         onSelect = onSelect,
         onDismiss = onDismiss
-    )
-}
-
-@Composable
-private fun PassphrasePromptDialog(
-    title: String,
-    description: String,
-    confirmLabel: String,
-    requireConfirmation: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
-) {
-    var passphrase by remember { mutableStateOf("") }
-    var confirmPassphrase by remember { mutableStateOf("") }
-    var visible by remember { mutableStateOf(false) }
-
-    val tooShort = passphrase.isNotEmpty() && passphrase.length < 6
-    val mismatch = requireConfirmation && confirmPassphrase.isNotEmpty() && confirmPassphrase != passphrase
-    val isValid = passphrase.length >= 6 && (!requireConfirmation || confirmPassphrase == passphrase)
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(28.dp),
-        title = { Text(title, style = MaterialTheme.typography.headlineSmall) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = passphrase,
-                    onValueChange = { passphrase = it },
-                    label = { Text("Backup Passphrase") },
-                    isError = tooShort,
-                    supportingText = {
-                        if (tooShort) Text("Must be at least 6 characters")
-                    },
-                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { visible = !visible }) {
-                            Icon(
-                                imageVector = if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (visible) "Hide passphrase" else "Show passphrase"
-                            )
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (requireConfirmation) {
-                    OutlinedTextField(
-                        value = confirmPassphrase,
-                        onValueChange = { confirmPassphrase = it },
-                        label = { Text("Confirm Passphrase") },
-                        isError = mismatch,
-                        supportingText = {
-                            if (mismatch) Text("Passphrases do not match")
-                        },
-                        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(passphrase) },
-                enabled = isValid,
-                shape = CircleShape
-            ) {
-                Text(confirmLabel)
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss, shape = CircleShape) { Text("Cancel") } }
     )
 }

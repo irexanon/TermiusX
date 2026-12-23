@@ -105,7 +105,7 @@ internal fun CustomizeKeyboardScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        SettingsSubScreenTopBar(title = "Customize keyboard", onBack = onBack)
+        SettingsSubScreenTopBar(title = "Edit Shortcut Bar", onBack = onBack)
 
         Column(
             modifier = Modifier
@@ -312,10 +312,10 @@ internal fun CustomizeKeyboardScreen(
 
 @Composable
 internal fun settingsSwitchColors() = SwitchDefaults.colors(
-    checkedThumbColor = Color.White,
+    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
     checkedTrackColor = MaterialTheme.colorScheme.primary,
     checkedBorderColor = MaterialTheme.colorScheme.primary,
-    uncheckedThumbColor = Color(0xFFB5BCD4),
-    uncheckedTrackColor = Color(0xFF2B314A),
-    uncheckedBorderColor = Color(0xFF3E4666)
+    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+    uncheckedBorderColor = MaterialTheme.colorScheme.outline
 )
