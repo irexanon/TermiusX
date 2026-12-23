@@ -13,7 +13,6 @@ import com.termiusx.data.repository.ResolvedHostConfig
 import com.termiusx.data.repository.VaultRepository
 import com.termiusx.monitor.ServerMonitorManager
 import com.termiusx.service.SessionForegroundService
-import com.termiusx.ssh.ActiveTunnelHandle
 import com.termiusx.ssh.ConnectionTransport
 import com.termiusx.ssh.HostKeyVerificationPrompt
 import com.termiusx.ssh.KeyboardInteractivePrompt
@@ -24,17 +23,13 @@ import com.termiusx.ssh.SftpFileItem
 import com.termiusx.ssh.SshConnectionEngine
 import com.termiusx.ssh.TelnetIacProcessor
 import com.termiusx.ssh.TelnetTransport
-import com.termiusx.ssh.TunnelEngine
 import com.jcraft.jsch.ChannelSftp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,171 +44,6 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-
-enum class SessionStatus(val label: String) {
-    CONNECTING("Connecting"),
-    CONNECTED("Connected"),
-    RECONNECTING("Reconnecting"),
-    DISCONNECTED("Disconnected"),
-    ERROR("Error")
-}
-
-enum class ArrowDirection { UP, DOWN, LEFT, RIGHT }
-
-enum class MultiHostExecStatus { RUNNING, SUCCESS, FAILED }
-
-data class MultiHostExecResult(
-    val hostId: Long,
-    val hostLabel: String,
-    val hostAddress: String,
-    val status: MultiHostExecStatus,
-    val exitCode: Int? = null,
-    val stdout: String = "",
-    val stderr: String = "",
-    val errorMessage: String? = null
-)
-
-data class TerminalTabState(
-    val id: String,
-    val hostId: Long?,
-    val title: String,
-    val subtitle: String,
-    val protocol: ConnectionProtocol,
-    val status: SessionStatus,
-    val themeId: String,
-    val fontSizeSp: Float?,
-    val isRecordingLog: Boolean,
-    val currentWorkingDir: String = "",
-    val errorMessage: String? = null,
-    val connectionSteps: List<String> = emptyList(),
-    val connectedAt: Long = System.currentTimeMillis(),
-    val isFirstTimeConnection: Boolean = false
-)
-
-data class SftpTabState(
-    val id: String,
-    val hostId: Long,
-    val hostLabel: String,
-    val hostAddress: String,
-    val currentPath: String,
-    val homePath: String = "/",
-    val pathHistory: List<String> = emptyList(),
-    val backStack: List<String> = emptyList(),
-    val files: List<SftpFileItem> = emptyList(),
-    val isLoading: Boolean = true,
-    val showHidden: Boolean = false,
-    val sudoEnabled: Boolean = false,
-    val canUseSudo: Boolean = true,
-    val needsSudoPassword: Boolean = false,
-    val errorMessage: String? = null
-)
-
-enum class TransferDirection { UPLOAD, DOWNLOAD, COPY }
-enum class TransferState { IN_PROGRESS, COMPLETED, FAILED, CANCELLED }
-enum class TransferStage(val label: String) {
-    PREPARING("Preparing"),
-    CONNECTING("Connected"),
-    TRANSFERRING("Transferring"),
-    FINISHED("Completed"),
-    CANCELLED("Cancelled"),
-    ERROR("Error")
-}
-
-data class SftpTransferItem(
-    val id: String,
-    val hostLabel: String,
-    val fileName: String,
-    val remotePath: String,
-    val localFilePath: String? = null,
-    val localUriString: String? = null,
-    val direction: TransferDirection,
-    val stage: TransferStage = TransferStage.PREPARING,
-    val bytesTransferred: Long,
-    val totalBytes: Long,
-    val speedBytesPerSec: Long = 0L,
-    val startedAtMs: Long = System.currentTimeMillis(),
-    val finishedAtMs: Long? = null,
-    val state: TransferState,
-    val errorMessage: String? = null,
-    val isDirectory: Boolean = false,
-    val retryTabId: String? = null,
-    val cancelFlag: AtomicBoolean = AtomicBoolean(false)
-)
-
-class LiveTerminalRuntime(
-    val tabId: String,
-    val hostId: Long?,
-    val emulator: TerminalEmulator,
-    val transcriptBuffer: StringBuilder = StringBuilder(),
-    val inputLineBuffer: StringBuilder = StringBuilder(),
-    @Volatile var transport: ConnectionTransport? = null,
-    var connectJob: Job? = null,
-    var readerJob: Job? = null,
-    var writerJob: Job? = null,
-    var flushJob: Job? = null,
-    var resolvedConfig: ResolvedHostConfig? = null,
-    var sourceHost: HostEntity? = null,
-    @Volatile var allowAutoReconnect: Boolean = true,
-    val startedAt: Long = System.currentTimeMillis()
-) {
-    // Strictly ordered FIFO byte queue prevents out-of-order keystrokes on Dispatchers.IO
-    private var writeChannel: Channel<ByteArray> = Channel(Channel.UNLIMITED)
-
-    fun startWriter(scope: CoroutineScope, onWriteFailure: (Throwable) -> Unit) {
-        writerJob?.cancel()
-        writeChannel.close()
-        val channel = Channel<ByteArray>(Channel.UNLIMITED)
-        writeChannel = channel
-        writerJob = scope.launch(Dispatchers.IO) {
-            for (bytes in channel) {
-                val activeTransport = transport ?: continue
-                try {
-                    val out = activeTransport.outputStream
-                    synchronized(out) {
-                        out.write(bytes)
-                        out.flush()
-                    }
-                } catch (t: Throwable) {
-                    onWriteFailure(t)
-                    break
-                }
-            }
-        }
-    }
-
-    fun sendBytes(bytes: ByteArray) {
-        if (bytes.isEmpty()) return
-        writeChannel.trySend(bytes)
-    }
-
-    fun sendText(text: String) {
-        if (text.isEmpty()) return
-        sendBytes(text.toByteArray(Charsets.UTF_8))
-    }
-
-    fun resize(cols: Int, rows: Int) {
-        emulator.resize(cols, rows)
-        transport?.resizePty(cols, rows)
-    }
-
-    fun cancelJobsAndTransport() {
-        connectJob?.cancel()
-        connectJob = null
-        readerJob?.cancel()
-        readerJob = null
-        writerJob?.cancel()
-        writerJob = null
-        flushJob?.cancel()
-        flushJob = null
-        transport?.close()
-        transport = null
-    }
-
-    fun close() {
-        cancelJobsAndTransport()
-        writeChannel.close()
-    }
-}
 
 class TerminalSessionManager(
     private val appContext: Context,
@@ -239,20 +69,36 @@ class TerminalSessionManager(
     private val _transfers = MutableStateFlow<List<SftpTransferItem>>(emptyList())
     val transfers: StateFlow<List<SftpTransferItem>> = _transfers.asStateFlow()
 
-    private val _activeTunnels = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
-    val activeTunnels: StateFlow<Map<Long, Boolean>> = _activeTunnels.asStateFlow()
-
     private val _hostKeyPrompt = MutableStateFlow<HostKeyVerificationPrompt?>(null)
     val hostKeyPrompt: StateFlow<HostKeyVerificationPrompt?> = _hostKeyPrompt.asStateFlow()
 
     private val _keyboardInteractivePrompt = MutableStateFlow<KeyboardInteractivePrompt?>(null)
     val keyboardInteractivePrompt: StateFlow<KeyboardInteractivePrompt?> = _keyboardInteractivePrompt.asStateFlow()
 
-    private val _multiHostResults = MutableStateFlow<List<MultiHostExecResult>>(emptyList())
-    val multiHostResults: StateFlow<List<MultiHostExecResult>> = _multiHostResults.asStateFlow()
+    private val tunnelDelegate = TunnelSessionDelegate(
+        scope = scope,
+        repository = repository,
+        compressionProvider = { defaultCompressionEnabled },
+        keepAliveIntervalProvider = { defaultKeepAliveIntervalSec },
+        keepAliveMaxCountProvider = { defaultKeepAliveMaxCount },
+        onVerifyHostKey = { prompt -> verifyHostKeyInteractive(prompt) },
+        onKeyboardInteractive = { prompt -> handleKeyboardInteractive(prompt) },
+        onStateChanged = { syncForegroundService() }
+    )
 
-    private val _isRunningMultiHost = MutableStateFlow(false)
-    val isRunningMultiHost: StateFlow<Boolean> = _isRunningMultiHost.asStateFlow()
+    private val multiHostDelegate = MultiHostExecDelegate(
+        scope = scope,
+        repository = repository,
+        compressionProvider = { defaultCompressionEnabled },
+        keepAliveIntervalProvider = { defaultKeepAliveIntervalSec },
+        keepAliveMaxCountProvider = { defaultKeepAliveMaxCount },
+        onVerifyHostKey = { prompt -> verifyHostKeyInteractive(prompt) },
+        onKeyboardInteractive = { prompt -> handleKeyboardInteractive(prompt) }
+    )
+
+    val activeTunnels: StateFlow<Map<Long, Boolean>> = tunnelDelegate.activeTunnels
+    val multiHostResults: StateFlow<List<MultiHostExecResult>> = multiHostDelegate.multiHostResults
+    val isRunningMultiHost: StateFlow<Boolean> = multiHostDelegate.isRunningMultiHost
 
     val localWorkspace = LocalWorkspaceManager(appContext)
 
@@ -278,8 +124,6 @@ class TerminalSessionManager(
     private val sftpSudoPasswords = ConcurrentHashMap<String, String>()
     private val sftpConnectJobs = ConcurrentHashMap<String, Job>()
     private val transferSpeedSamples = ConcurrentHashMap<String, Pair<Long, Long>>()
-    private val tunnelHandles = ConcurrentHashMap<Long, ActiveTunnelHandle>()
-    private val startingTunnels = ConcurrentHashMap.newKeySet<Long>()
 
     // Serialize interactive prompts so concurrent Jump Hosts / Multi-Host runs never overwrite & deadlock
     private val hostKeyPromptMutex = Mutex()
@@ -373,7 +217,7 @@ class TerminalSessionManager(
                 it.status == SessionStatus.RECONNECTING
         }
         val activeSftp = _sftpTabs.value.size
-        val activeTuns = _activeTunnels.value.count { it.value }
+        val activeTuns = tunnelDelegate.activeCount()
         val activeTx = _transfers.value.count { it.state == TransferState.IN_PROGRESS }
         SessionForegroundService.syncState(
             context = appContext,
@@ -692,14 +536,7 @@ class TerminalSessionManager(
     }
 
     private fun launchAutoStartTunnels(hostId: Long, defaultThemeId: String) {
-        scope.launch {
-            val rules = repository.getAutoStartTunnelsForHost(hostId)
-            rules.forEach { rule ->
-                if (!tunnelHandles.containsKey(rule.id) && rule.id !in startingTunnels) {
-                    toggleTunnel(rule, defaultThemeId) {}
-                }
-            }
-        }
+        tunnelDelegate.launchAutoStartTunnels(hostId, defaultThemeId)
     }
 
     private fun createRuntime(
@@ -1090,65 +927,10 @@ class TerminalSessionManager(
 
     // --- Headless Multi-Host Snippet Execution ---
 
-    fun clearMultiHostResults() {
-        _multiHostResults.value = emptyList()
-    }
+    fun clearMultiHostResults() = multiHostDelegate.clearResults()
 
-    fun runSnippetOnHosts(hosts: List<HostEntity>, command: String, defaultThemeId: String) {
-        if (hosts.isEmpty() || command.isBlank()) return
-        _isRunningMultiHost.value = true
-        _multiHostResults.value = hosts.map { h ->
-            MultiHostExecResult(
-                hostId = h.id,
-                hostLabel = h.label.ifBlank { h.address },
-                hostAddress = h.address,
-                status = MultiHostExecStatus.RUNNING
-            )
-        }
-        scope.launch {
-            try {
-                hosts.map { host ->
-                    async(Dispatchers.IO) {
-                        try {
-                            val resolved = repository.resolveHostConfig(host, defaultThemeId)
-                            val exec = SshConnectionEngine.execCommandOnHost(
-                                config = resolved,
-                                repository = repository,
-                                fallbackThemeId = defaultThemeId,
-                                command = command,
-                                defaultCompression = defaultCompressionEnabled,
-                                defaultKeepAliveIntervalSec = defaultKeepAliveIntervalSec,
-                                defaultKeepAliveMaxCount = defaultKeepAliveMaxCount,
-                                onVerifyHostKey = { prompt -> verifyHostKeyInteractive(prompt) },
-                                onKeyboardInteractive = { prompt -> handleKeyboardInteractive(prompt) }
-                            )
-                            updateMultiHostResult(host.id) {
-                                it.copy(
-                                    status = if (exec.exitCode == 0) MultiHostExecStatus.SUCCESS else MultiHostExecStatus.FAILED,
-                                    exitCode = exec.exitCode,
-                                    stdout = exec.stdout,
-                                    stderr = exec.stderr
-                                )
-                            }
-                        } catch (t: Throwable) {
-                            updateMultiHostResult(host.id) {
-                                it.copy(
-                                    status = MultiHostExecStatus.FAILED,
-                                    errorMessage = SshConnectionEngine.formatConnectionError(t)
-                                )
-                            }
-                        }
-                    }
-                }.awaitAll()
-            } finally {
-                _isRunningMultiHost.value = false
-            }
-        }
-    }
-
-    private fun updateMultiHostResult(hostId: Long, transform: (MultiHostExecResult) -> MultiHostExecResult) {
-        _multiHostResults.update { list -> list.map { if (it.hostId == hostId) transform(it) else it } }
-    }
+    fun runSnippetOnHosts(hosts: List<HostEntity>, command: String, defaultThemeId: String) =
+        multiHostDelegate.runSnippetOnHosts(hosts, command, defaultThemeId)
 
     suspend fun exportPublicKeyToHost(
         publicKeyOpenSsh: String,
@@ -1178,13 +960,17 @@ class TerminalSessionManager(
     fun openSftpSession(
         host: HostEntity,
         defaultThemeId: String,
-        initialPath: String? = null
+        initialPath: String? = null,
+        pendingUploadUri: android.net.Uri? = null
     ): String {
         val existing = _sftpTabs.value.firstOrNull { it.hostId == host.id }
         if (existing != null && sftpSessions[existing.id]?.isConnected() == true) {
             _activeSftpTabId.value = existing.id
             if (!initialPath.isNullOrBlank()) {
                 navigateSftp(existing.id, initialPath)
+            }
+            if (pendingUploadUri != null) {
+                enqueueSftpUpload(existing.id, pendingUploadUri)
             }
             return existing.id
         }
@@ -1265,6 +1051,9 @@ class TerminalSessionManager(
                             errorMessage = null
                         ) else it
                     }
+                }
+                if (pendingUploadUri != null) {
+                    enqueueSftpUpload(tabId, pendingUploadUri)
                 }
             } catch (c: CancellationException) {
                 throw c
@@ -2220,85 +2009,45 @@ class TerminalSessionManager(
 
     // --- Port Forwarding Tunnels ---
 
-    fun toggleTunnel(rule: PortForwardEntity, defaultThemeId: String, onError: (String) -> Unit) {
-        val existing = tunnelHandles[rule.id]
-        if (existing != null) {
-            tunnelHandles.remove(rule.id)
-            _activeTunnels.update { it - rule.id }
-            syncForegroundService()
-            scope.launch { existing.stop() }
-            return
-        }
-
-        // Prevent duplicate concurrent starts if user taps switch twice rapidly
-        if (!startingTunnels.add(rule.id)) return
-
-        scope.launch {
-            var openedChain: List<com.jcraft.jsch.Session>? = null
-            try {
-                val host = repository.getHostById(rule.hostId)
-                    ?: error("Parent SSH host not found")
-                val resolved = repository.resolveHostConfig(host, defaultThemeId)
-                val (chain, primary) = SshConnectionEngine.openSshSessionChain(
-                    config = resolved,
-                    repository = repository,
-                    fallbackThemeId = defaultThemeId,
-                    defaultCompression = defaultCompressionEnabled,
-                    defaultKeepAliveIntervalSec = defaultKeepAliveIntervalSec,
-                    defaultKeepAliveMaxCount = defaultKeepAliveMaxCount,
-                    onVerifyHostKey = { prompt -> verifyHostKeyInteractive(prompt) },
-                    onKeyboardInteractive = { prompt -> handleKeyboardInteractive(prompt) }
-                )
-                openedChain = chain
-                val handle = TunnelEngine.startTunnel(
-                    rule = rule,
-                    sessionsChain = chain,
-                    primarySession = primary,
-                    onSessionDropped = {
-                        val removed = tunnelHandles.remove(rule.id)
-                        if (removed != null) {
-                            _activeTunnels.update { it - rule.id }
-                            syncForegroundService()
-                        }
-                    }
-                )
-                tunnelHandles[rule.id] = handle
-                _activeTunnels.update { it + (rule.id to true) }
-                syncForegroundService()
-            } catch (t: Throwable) {
-                // Clean up SSH session chain if bind/forwarding failed after SSH connect
-                openedChain?.asReversed()?.forEach { runCatching { it.disconnect() } }
-                withContext(Dispatchers.Main) {
-                    onError(SshConnectionEngine.formatConnectionError(t))
-                }
-            } finally {
-                startingTunnels.remove(rule.id)
-            }
-        }
-    }
+    fun toggleTunnel(rule: PortForwardEntity, defaultThemeId: String, onError: (String) -> Unit) =
+        tunnelDelegate.toggleTunnel(rule, defaultThemeId, onError)
 
     fun disconnectAll() {
         networkReconnectJob?.cancel()
         val termIds = _terminalTabs.value.map { it.id }
-        termIds.forEach { closeTerminalTab(it) }
+        val runtimesToClose = termIds.mapNotNull { id ->
+            runtimes.remove(id)
+        }
+        _terminalTabs.value = emptyList()
+        _activeTerminalTabId.value = null
+
         val sftpIds = _sftpTabs.value.map { it.id }
-        sftpIds.forEach { closeSftpTab(it) }
+        val sftpsToClose = sftpIds.mapNotNull { id ->
+            sftpConnectJobs.remove(id)?.cancel()
+            sftpSessions.remove(id)
+        }
+        sftpIds.forEach { sftpHosts.remove(it) }
+        _sftpTabs.value = emptyList()
+        _activeSftpTabId.value = null
+
         sftpSudoPasswords.clear()
         transferSpeedSamples.clear()
-        val activeHandles = tunnelHandles.values.toList()
-        tunnelHandles.clear()
-        startingTunnels.clear()
-        _activeTunnels.value = emptyMap()
+        val activeHandles = tunnelDelegate.drainAllHandles()
         _transfers.value.forEach { it.cancelFlag.set(true) }
         _broadcastTabIds.value = emptySet()
         serverMonitor.releaseAll()
-        scope.launch {
+        // Run blocking socket/session closes on an independent IO scope so shutdown() cancelling
+        // this manager's scope does not abort graceful network teardown.
+        CoroutineScope(Dispatchers.IO).launch {
+            runtimesToClose.forEach { runCatching { it.close() } }
+            sftpsToClose.forEach { runCatching { it.close() } }
             activeHandles.forEach { runCatching { it.stop() } }
         }
         syncForegroundService()
     }
 
     fun shutdown() {
+        SessionForegroundService.onDisconnectAllRequested = null
         runCatching {
             val cb = networkCallback
             if (cb != null) {

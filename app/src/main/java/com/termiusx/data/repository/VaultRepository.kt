@@ -1,5 +1,6 @@
 package com.termiusx.data.repository
 
+import androidx.room.withTransaction
 import com.termiusx.data.local.AppDatabase
 import com.termiusx.data.local.CommandHistoryEntity
 import com.termiusx.data.local.ConnectionProtocol
@@ -471,7 +472,7 @@ class VaultRepository(private val db: AppDatabase) {
         return importBackupJson(json)
     }
 
-    private suspend fun importBackupJson(json: String): Int {
+    private suspend fun importBackupJson(json: String): Int = db.withTransaction {
         val payload = moshi.adapter(VaultBackupPayload::class.java).fromJson(json)
             ?: error("Backup file is empty or unreadable")
 
@@ -602,7 +603,7 @@ class VaultRepository(private val db: AppDatabase) {
                 knownHostDao.upsert(kh.copy(id = 0))
             }
         }
-        return importedCount
+        importedCount
     }
 
     companion object {

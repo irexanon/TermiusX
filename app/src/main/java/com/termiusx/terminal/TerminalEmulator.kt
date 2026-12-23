@@ -1231,11 +1231,12 @@ class TerminalEmulator(
                 }
             }
             8 -> {
-                // OSC 8 ; params ; uri — Hyperlink start / end
+                // OSC 8 ; params ; uri — Hyperlink start / end (strictly http/https only)
                 val secondSep = payload.indexOf(';')
                 if (secondSep >= 0) {
                     val url = payload.substring(secondSep + 1).trim()
-                    currentStyle = currentStyle.copy(hyperlink = url.takeIf { it.isNotEmpty() })
+                    val safeUrl = url.takeIf { isSafeHyperlinkUrl(it) }
+                    currentStyle = currentStyle.copy(hyperlink = safeUrl)
                 }
             }
             10 -> {
@@ -2048,6 +2049,14 @@ class TerminalEmulator(
 
     companion object {
         private val URL_REGEX = Regex("""https?://[^\s<>'"`\]\[(){}]+""")
+
+        fun isSafeHyperlinkUrl(url: String): Boolean {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty() || trimmed.length > 2048) return false
+            if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return false
+            val lower = trimmed.lowercase()
+            return lower.startsWith("https://") || lower.startsWith("http://")
+        }
 
         fun mapDecSpecialGraphics(ch: Char): Char = when (ch) {
             '`' -> '◆'

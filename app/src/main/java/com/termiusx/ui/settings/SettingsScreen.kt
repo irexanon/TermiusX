@@ -1,7 +1,9 @@
 package com.termiusx.ui.settings
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -69,9 +72,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,13 +90,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termiusx.BuildConfig
 import com.termiusx.R
@@ -113,7 +120,8 @@ private enum class SettingsPage {
     MAIN,
     KEYBOARD_GESTURES,
     CUSTOMIZE_KEYBOARD,
-    BACKUP_RESTORE
+    BACKUP_RESTORE,
+    ABOUT
 }
 
 private val autoLockOptions = listOf(
@@ -145,6 +153,24 @@ fun SettingsScreen(
     val activeSessionCount = terminalTabs.size + sftpTabs.size + activeTunnels.count { it.value }
     val appName = stringResource(R.string.app_name)
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun checkBatteryExemption(): Boolean {
+        val pm = context.getSystemService(PowerManager::class.java)
+        return runCatching { pm?.isIgnoringBatteryOptimizations(context.packageName) == true }.getOrDefault(false)
+    }
+
+    var batteryOptimizationIgnored by remember { mutableStateOf(checkBatteryExemption()) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryOptimizationIgnored = checkBatteryExemption()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var currentPage by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
     var showResetConfirm by remember { mutableStateOf(false) }
@@ -184,18 +210,27 @@ fun SettingsScreen(
                 snippetsCount = snippets.size,
                 activeSessionCount = activeSessionCount,
                 deviceSupportsBiometric = deviceSupportsBiometric,
+                batteryOptimizationIgnored = batteryOptimizationIgnored,
                 onDynamicColorChange = { viewModel.setDynamicColor(it) },
                 onOpenColorSchemes = { appearanceSheetTab = 0 },
                 onOpenTypography = { appearanceSheetTab = 1 },
                 onOpenKeyboardGestures = { currentPage = SettingsPage.KEYBOARD_GESTURES },
                 onCompressionChange = { viewModel.setDefaultCompression(it) },
                 onAutoReconnectChange = { viewModel.setAutoReconnectOnNetworkChange(it) },
-                onOpenBatterySettings = {
+                onToggleBatteryBackground = {
                     runCatching {
-                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                        context.startActivity(intent)
+                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                     }.onFailure {
-                        viewModel.postMessage("Open Android Settings → Battery to keep sessions running")
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", context.packageName, null)
+                                )
+                            )
+                        }.onFailure {
+                            viewModel.postMessage("Open Android Settings → Battery → Unrestricted to keep sessions alive")
+                        }
                     }
                 },
                 onDisconnectAll = { viewModel.disconnectAllSessions() },
@@ -206,8 +241,9 @@ fun SettingsScreen(
                 onScreenPrivacyChange = { viewModel.setScreenPrivacy(it) },
                 onOpenTempScreenshotAllow = { showTempScreenshotDialog = true },
                 onOpenBackupRestore = { currentPage = SettingsPage.BACKUP_RESTORE },
-                onReplayWelcome = { viewModel.replayOnboarding() },
-                onRequestReset = { showResetConfirm = true }
+                onRequestReset = { showResetConfirm = true },
+                onOpenAbout = { currentPage = SettingsPage.ABOUT },
+                onStatusMessage = { viewModel.postMessage(it) }
             )
             SettingsPage.KEYBOARD_GESTURES -> KeyboardGesturesSubScreen(
                 prefs = prefs,
@@ -223,6 +259,11 @@ fun SettingsScreen(
             SettingsPage.BACKUP_RESTORE -> BackupRestoreSubScreen(
                 viewModel = viewModel,
                 onBack = { currentPage = SettingsPage.MAIN }
+            )
+            SettingsPage.ABOUT -> AboutSubScreen(
+                appName = appName,
+                onBack = { currentPage = SettingsPage.MAIN },
+                onStatusMessage = { viewModel.postMessage(it) }
             )
         }
     }
@@ -329,13 +370,14 @@ private fun MainSettingsDirectory(
     snippetsCount: Int,
     activeSessionCount: Int,
     deviceSupportsBiometric: Boolean,
+    batteryOptimizationIgnored: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
     onOpenColorSchemes: () -> Unit,
     onOpenTypography: () -> Unit,
     onOpenKeyboardGestures: () -> Unit,
     onCompressionChange: (Boolean) -> Unit,
     onAutoReconnectChange: (Boolean) -> Unit,
-    onOpenBatterySettings: () -> Unit,
+    onToggleBatteryBackground: () -> Unit,
     onDisconnectAll: () -> Unit,
     onBiometricLockChange: (Boolean) -> Unit,
     onOpenPinSetup: () -> Unit,
@@ -344,8 +386,9 @@ private fun MainSettingsDirectory(
     onScreenPrivacyChange: (Boolean) -> Unit,
     onOpenTempScreenshotAllow: () -> Unit,
     onOpenBackupRestore: () -> Unit,
-    onReplayWelcome: () -> Unit,
-    onRequestReset: () -> Unit
+    onRequestReset: () -> Unit,
+    onOpenAbout: () -> Unit,
+    onStatusMessage: (String) -> Unit
 ) {
     val activeScheme = remember(prefs.defaultThemeId) { TerminalThemes.byId(prefs.defaultThemeId) }
     val activeFont = remember(prefs.terminalFontId) { TerminalFontOption.fromId(prefs.terminalFontId) }
@@ -489,22 +532,20 @@ private fun MainSettingsDirectory(
                     checked = prefs.defaultCompression,
                     onCheckedChange = onCompressionChange
                 )
-                SettingsNavigationRow(
+                SettingsToggleRow(
                     index = 2,
                     count = connCount,
-                    leadingContent = {
-                        ExpressiveIconMedallion(
-                            icon = Icons.Filled.BatteryChargingFull,
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            size = 40.dp,
-                            iconSize = 20.dp,
-                            shape = CircleShape
-                        )
-                    },
+                    icon = Icons.Filled.BatteryChargingFull,
+                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                     title = "Keep Running in Background",
-                    subtitle = "Prevent Android from closing open sessions",
-                    onClick = onOpenBatterySettings,
+                    subtitle = if (batteryOptimizationIgnored) {
+                        "Active — Android won't kill open SSH or SFTP sessions"
+                    } else {
+                        "Turn on unrestricted battery so sessions stay alive"
+                    },
+                    checked = batteryOptimizationIgnored,
+                    onCheckedChange = { onToggleBatteryBackground() },
                     testTag = "btn_battery_settings"
                 )
                 if (activeSessionCount > 0) {
@@ -654,7 +695,7 @@ private fun MainSettingsDirectory(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 SettingsNavigationRow(
                     index = 0,
-                    count = 3,
+                    count = 2,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.Backup,
@@ -672,25 +713,7 @@ private fun MainSettingsDirectory(
                 )
                 SettingsNavigationRow(
                     index = 1,
-                    count = 3,
-                    leadingContent = {
-                        ExpressiveIconMedallion(
-                            icon = Icons.Filled.WavingHand,
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            size = 40.dp,
-                            iconSize = 20.dp,
-                            shape = CircleShape
-                        )
-                    },
-                    title = "Setup Guide",
-                    subtitle = "Reopen the quick welcome & theme walkthrough",
-                    onClick = onReplayWelcome,
-                    testTag = "btn_replay_welcome"
-                )
-                SettingsNavigationRow(
-                    index = 2,
-                    count = 3,
+                    count = 2,
                     leadingContent = {
                         ExpressiveIconMedallion(
                             icon = Icons.Filled.RestartAlt,
@@ -711,65 +734,30 @@ private fun MainSettingsDirectory(
 
             Spacer(Modifier.height(22.dp))
 
-            // 6. ABOUT FOOTER CARD
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF081327)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_splash_mark),
-                            contentDescription = appName,
-                            tint = Color.Unspecified,
-                            modifier = Modifier.size(34.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = appName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = CircleShape
-                            ) {
-                                Text(
-                                    text = "v${BuildConfig.VERSION_NAME}",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "SSH • SFTP • Terminal",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+            // 6. APP UPDATES & ABOUT
+            SectionHeading("Updates", modifier = Modifier.padding(bottom = 8.dp))
+            SettingsUpdateCard(onStatusMessage = onStatusMessage)
+
+            Spacer(Modifier.height(14.dp))
+
+            SettingsNavigationRow(
+                index = 0,
+                count = 1,
+                leadingContent = {
+                    ExpressiveIconMedallion(
+                        icon = Icons.Filled.Info,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                        shape = CircleShape
+                    )
+                },
+                title = "About $appName",
+                subtitle = "Version ${BuildConfig.VERSION_NAME} · Project, developer & licenses",
+                onClick = onOpenAbout,
+                testTag = "btn_open_about"
+            )
 
             Spacer(Modifier.height(28.dp))
         }
@@ -1360,13 +1348,15 @@ private fun SettingsToggleRow(
     subtitle: String,
     checked: Boolean,
     enabled: Boolean = true,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String? = null
 ) {
     Surface(
         onClick = { if (enabled) onCheckedChange(!checked) },
         enabled = enabled,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = expressiveGroupShape(index, count)
+        shape = expressiveGroupShape(index, count),
+        modifier = Modifier.let { mod -> if (testTag != null) mod.testTag(testTag) else mod }
     ) {
         Row(
             modifier = Modifier
@@ -1400,7 +1390,15 @@ private fun SettingsToggleRow(
             Switch(
                 checked = checked,
                 enabled = enabled,
-                onCheckedChange = onCheckedChange
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                    checkedBorderColor = MaterialTheme.colorScheme.primary,
+                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    uncheckedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
+                )
             )
         }
     }

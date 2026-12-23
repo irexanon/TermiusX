@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Fingerprint
@@ -63,6 +64,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
@@ -713,6 +715,16 @@ private fun UseCaseTileCard(
 }
 
 @Composable
+private fun onboardingHighContrastSwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+    checkedTrackColor = MaterialTheme.colorScheme.primary,
+    checkedBorderColor = MaterialTheme.colorScheme.primary,
+    uncheckedThumbColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f),
+    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+    uncheckedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.90f)
+)
+
+@Composable
 private fun SetupToggleCard(
     title: String,
     subtitle: String,
@@ -751,6 +763,7 @@ private fun SetupToggleCard(
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
+                colors = onboardingHighContrastSwitchColors(),
                 modifier = Modifier.testTag(testTag)
             )
         }
@@ -762,11 +775,13 @@ internal fun OnboardingPermissionsStep(
     selectedCases: Set<OnboardingUseCase>,
     notificationsGranted: Boolean,
     storageGranted: Boolean,
+    batteryOptimizationIgnored: Boolean,
     biometricAvailable: Boolean,
     biometricEnabled: Boolean,
     reducedMotion: Boolean,
     onRequestNotifications: () -> Unit,
     onRequestStorage: () -> Unit,
+    onRequestBatteryOptimization: () -> Unit,
     onToggleBiometric: (Boolean) -> Unit
 ) {
     val extras = TermiVaultThemeExtras
@@ -776,8 +791,10 @@ internal fun OnboardingPermissionsStep(
         OnboardingUseCase.SSH_TERMINAL in selectedCases ||
         wantsSftp
 
-    val totalPerms = 2
-    val grantedPerms = (if (notificationsGranted) 1 else 0) + (if (storageGranted) 1 else 0)
+    val totalPerms = 3
+    val grantedPerms = (if (notificationsGranted) 1 else 0) +
+        (if (storageGranted) 1 else 0) +
+        (if (batteryOptimizationIgnored) 1 else 0)
     val allGranted = grantedPerms == totalPerms
 
     val ringSweep by animateFloatAsState(
@@ -809,7 +826,7 @@ internal fun OnboardingPermissionsStep(
         animationSpec = infiniteRepeatable(tween(26000, easing = LinearEasing), RepeatMode.Restart),
         label = "perm_crest_rot"
     )
-    val cardCount = if (biometricAvailable) 3 else 2
+    val cardCount = if (biometricAvailable) 4 else 3
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -894,14 +911,14 @@ internal fun OnboardingPermissionsStep(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Tailored to your picks — grant now for the smoothest experience, or adjust anytime in Settings.",
+                text = "Toggle permissions below for reliable background SSH, SFTP, and alerts — or adjust anytime in Settings.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
         }
 
-        // Material 3 Expressive Segmented Deck (outer 28dp, inner 8dp, zero text truncation!)
+        // Material 3 Expressive Segmented Deck with crisp high-contrast toggles
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(5.dp)
@@ -912,13 +929,26 @@ internal fun OnboardingPermissionsStep(
                 title = "Live Session Notifications",
                 badgeText = if (wantsBackground) "Recommended" else "Optional",
                 badgeAccent = if (wantsBackground) primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                description = "Keeps active SSH tabs, SFTP progress, and port tunnels alive while you switch apps.",
+                description = "Keeps active SSH tabs, SFTP progress, and port tunnels visible while you switch apps.",
                 granted = notificationsGranted,
-                buttonLabel = "Allow Notifications",
                 shape = expressiveGroupShape(0, cardCount, outerRadius = 28.dp, innerRadius = 8.dp),
                 reducedMotion = reducedMotion,
                 testTag = "btn_perm_notifications",
                 onClick = onRequestNotifications
+            )
+
+            ExpressivePermissionCard(
+                icon = Icons.Filled.BatteryChargingFull,
+                accent = extras.statusConnecting,
+                title = "Keep Running in Background",
+                badgeText = if (wantsBackground) "Recommended" else "Optional",
+                badgeAccent = if (wantsBackground) extras.statusConnecting else MaterialTheme.colorScheme.onSurfaceVariant,
+                description = "Set battery usage to Unrestricted so Android doesn't disconnect open SSH sessions.",
+                granted = batteryOptimizationIgnored,
+                shape = expressiveGroupShape(1, cardCount, outerRadius = 28.dp, innerRadius = 8.dp),
+                reducedMotion = reducedMotion,
+                testTag = "btn_perm_battery",
+                onClick = onRequestBatteryOptimization
             )
 
             ExpressivePermissionCard(
@@ -927,10 +957,9 @@ internal fun OnboardingPermissionsStep(
                 title = "Device Storage for SFTP",
                 badgeText = if (wantsSftp) "Needed for SFTP" else "Optional",
                 badgeAccent = if (wantsSftp) extras.statusSftp else MaterialTheme.colorScheme.onSurfaceVariant,
-                description = "Browse /storage/emulated/0 directly inside the dual-pane SFTP manager with zero picker friction.",
+                description = "Browse /storage/emulated/0 directly inside the dual-pane SFTP manager.",
                 granted = storageGranted,
-                buttonLabel = "Grant Storage Access",
-                shape = expressiveGroupShape(1, cardCount, outerRadius = 28.dp, innerRadius = 8.dp),
+                shape = expressiveGroupShape(2, cardCount, outerRadius = 28.dp, innerRadius = 8.dp),
                 reducedMotion = reducedMotion,
                 testTag = "btn_perm_storage",
                 onClick = onRequestStorage
@@ -941,11 +970,11 @@ internal fun OnboardingPermissionsStep(
                     onClick = { onToggleBiometric(!biometricEnabled) },
                     color = if (biometricEnabled) extras.statusConnected.copy(alpha = 0.12f)
                     else MaterialTheme.colorScheme.surfaceContainer,
-                    shape = expressiveGroupShape(2, cardCount, outerRadius = 28.dp, innerRadius = 8.dp),
+                    shape = expressiveGroupShape(3, cardCount, outerRadius = 28.dp, innerRadius = 8.dp),
                     border = BorderStroke(
                         1.dp,
                         if (biometricEnabled) extras.statusConnected.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -990,6 +1019,7 @@ internal fun OnboardingPermissionsStep(
                         Switch(
                             checked = biometricEnabled,
                             onCheckedChange = onToggleBiometric,
+                            colors = onboardingHighContrastSwitchColors(),
                             modifier = Modifier.testTag("btn_perm_biometric")
                         )
                     }
@@ -1033,7 +1063,6 @@ private fun ExpressivePermissionCard(
     badgeAccent: Color,
     description: String,
     granted: Boolean,
-    buttonLabel: String,
     shape: Shape,
     reducedMotion: Boolean,
     testTag: String,
@@ -1042,7 +1071,7 @@ private fun ExpressivePermissionCard(
     val extras = TermiVaultThemeExtras
     val cardBorder by animateColorAsState(
         targetValue = if (granted) extras.statusConnected.copy(alpha = 0.58f)
-        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
         animationSpec = tween(250),
         label = "perm_border"
     )
@@ -1062,18 +1091,20 @@ private fun ExpressivePermissionCard(
     )
 
     Surface(
+        onClick = onClick,
         color = cardBg,
         shape = shape,
-        border = BorderStroke(if (granted) 1.3.dp else 0.8.dp, cardBorder),
-        modifier = Modifier.fillMaxWidth()
+        border = BorderStroke(if (granted) 1.3.dp else 0.9.dp, cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Top Row: Sculpted Expressive Medallion + Full Untruncated Title & Priority Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1081,7 +1112,7 @@ private fun ExpressivePermissionCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(46.dp)
                         .scale(if (reducedMotion) 1f else iconScale)
                         .clip(expressiveCookieShape(8, 0.06f))
                         .background((if (granted) extras.statusConnected else accent).copy(alpha = 0.18f)),
@@ -1091,7 +1122,7 @@ private fun ExpressivePermissionCard(
                         imageVector = if (granted) Icons.Filled.Check else icon,
                         contentDescription = null,
                         tint = if (granted) extras.statusConnected else accent,
-                        modifier = Modifier.size(23.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
 
@@ -1110,7 +1141,7 @@ private fun ExpressivePermissionCard(
                         shape = CircleShape
                     ) {
                         Text(
-                            text = if (granted) "Granted & Active" else badgeText,
+                            text = if (granted) "Active" else badgeText,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = if (granted) extras.statusConnected else badgeAccent,
@@ -1118,81 +1149,20 @@ private fun ExpressivePermissionCard(
                         )
                     }
                 }
+
+                Switch(
+                    checked = granted,
+                    onCheckedChange = { onClick() },
+                    colors = onboardingHighContrastSwitchColors()
+                )
             }
 
-            // Crisp full-width description with comfortable spacing
             Text(
                 text = description,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 18.sp
             )
-
-            // Dedicated full-width expressive action strip (zero horizontal cramping)
-            AnimatedContent(
-                targetState = granted,
-                transitionSpec = {
-                    (scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(tween(180)))
-                        .togetherWith(fadeOut(tween(120)))
-                },
-                label = "perm_action_state"
-            ) { isGranted ->
-                if (isGranted) {
-                    Surface(
-                        color = extras.statusConnected.copy(alpha = 0.16f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, extras.statusConnected.copy(alpha = 0.42f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = "Permission granted",
-                                tint = extras.statusConnected,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Unlocked & Ready",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = extras.statusConnected
-                            )
-                        }
-                    }
-                } else {
-                    FilledTonalButton(
-                        onClick = onClick,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = accent.copy(alpha = 0.22f),
-                            contentColor = accent
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag(testTag)
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = buttonLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -1204,6 +1174,7 @@ internal fun OnboardingReadyStep(
     selectedCases: Set<OnboardingUseCase>,
     notificationsGranted: Boolean,
     storageGranted: Boolean,
+    batteryOptimizationIgnored: Boolean,
     biometricEnabled: Boolean,
     reducedMotion: Boolean
 ) {
@@ -1232,7 +1203,7 @@ internal fun OnboardingReadyStep(
         }
     }
 
-    val summaryChips = remember(selectedCases, notificationsGranted, storageGranted, biometricEnabled) {
+    val summaryChips = remember(selectedCases, notificationsGranted, storageGranted, batteryOptimizationIgnored, biometricEnabled) {
         buildList {
             if (OnboardingUseCase.SSH_TERMINAL in selectedCases) add("TrueColor SSH")
             if (OnboardingUseCase.SFTP_FILES in selectedCases) {
@@ -1241,6 +1212,7 @@ internal fun OnboardingReadyStep(
             if (OnboardingUseCase.SERVER_MONITOR in selectedCases) add("Live Monitor & Docker")
             if (OnboardingUseCase.TUNNELS_KEEPALIVE in selectedCases) add("Port Tunnels")
             if (notificationsGranted) add("Live Alerts On")
+            if (batteryOptimizationIgnored) add("Background Keep-Alive")
             if (biometricEnabled) add("Biometric Lock On")
         }
     }

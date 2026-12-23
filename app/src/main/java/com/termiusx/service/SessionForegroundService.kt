@@ -144,7 +144,7 @@ class SessionForegroundService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_splash_mark)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(summary)
             .setOngoing(true)
@@ -192,7 +192,10 @@ class SessionForegroundService : Service() {
                 }
                 if (total > 0) {
                     if (isServiceRunning) {
-                        context.startService(intent)
+                        val started = runCatching { context.startService(intent) }.isSuccess
+                        if (!started) {
+                            ContextCompat.startForegroundService(context, intent)
+                        }
                     } else {
                         ContextCompat.startForegroundService(context, intent)
                     }

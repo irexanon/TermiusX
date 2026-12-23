@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -49,6 +50,16 @@ class ActiveTunnelHandle(
 
 object TunnelEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun isLoopbackBindHost(bindHost: String): Boolean {
+        val trimmed = bindHost.trim().lowercase()
+        return trimmed.isEmpty() ||
+            trimmed == "127.0.0.1" ||
+            trimmed == "localhost" ||
+            trimmed == "::1" ||
+            trimmed == "[::1]" ||
+            trimmed == "0:0:0:0:0:0:0:1"
+    }
 
     fun startTunnel(
         rule: PortForwardEntity,
@@ -114,9 +125,10 @@ object TunnelEngine {
         return ActiveTunnelHandle(rule, sessionsChain, primarySession, socksServer, socksJob, monitorJob)
     }
 
-    private fun handleSocks5Client(client: Socket, session: Session) {
+    private suspend fun handleSocks5Client(client: Socket, session: Session) {
         try {
             client.tcpNoDelay = true
+            client.soTimeout = 30_000
             client.use { sock ->
                 val inp = sock.getInputStream()
                 val out = sock.getOutputStream()
@@ -201,17 +213,19 @@ object TunnelEngine {
 
                 val chIn = channel.inputStream
                 val chOut = channel.outputStream
-                val uploadJob = scope.launch {
-                    pipeStreams(inp, chOut)
-                    // Send half-close EOF without killing the channel so remote server finishes its response
-                    runCatching { chOut.close() }
-                }
-                try {
-                    pipeStreams(chIn, out)
-                    runCatching { sock.shutdownOutput() }
-                } finally {
-                    uploadJob.cancel()
-                    runCatching { channel.disconnect() }
+                coroutineScope {
+                    val uploadJob = launch(Dispatchers.IO) {
+                        pipeStreams(inp, chOut)
+                        // Send half-close EOF without killing the channel so remote server finishes its response
+                        runCatching { chOut.close() }
+                    }
+                    try {
+                        pipeStreams(chIn, out)
+                        runCatching { sock.shutdownOutput() }
+                    } finally {
+                        uploadJob.cancel()
+                        runCatching { channel.disconnect() }
+                    }
                 }
             }
         } catch (_: Throwable) {

@@ -262,17 +262,26 @@ class ServerMonitorManager(
             channel.connect(8_000)
             val deadline = System.currentTimeMillis() + timeoutMs
             val buf = ByteArray(4096)
+            val maxBytes = 2 * 1024 * 1024
             while (System.currentTimeMillis() < deadline) {
-                val n = input.read(buf)
-                if (n > 0) {
-                    stdoutBuf.write(buf, 0, n)
-                } else {
-                    var waitMs = 0L
-                    while (!channel.isClosed && waitMs < 1_500L) {
-                        Thread.sleep(20)
-                        waitMs += 20
+                if (input.available() > 0) {
+                    val n = input.read(buf)
+                    if (n > 0) {
+                        val remaining = maxBytes - stdoutBuf.size()
+                        if (remaining > 0) stdoutBuf.write(buf, 0, minOf(n, remaining))
+                    } else if (n < 0) {
+                        break
+                    }
+                } else if (channel.isClosed) {
+                    while (input.available() > 0) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        val remaining = maxBytes - stdoutBuf.size()
+                        if (remaining > 0) stdoutBuf.write(buf, 0, minOf(n, remaining))
                     }
                     break
+                } else {
+                    Thread.sleep(20)
                 }
             }
             ExecResult(

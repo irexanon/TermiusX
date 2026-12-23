@@ -1,8 +1,12 @@
 package com.termiusx.ui.onboarding
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -127,8 +131,14 @@ fun WelcomeOnboardingScreen(
         }
     }
 
+    fun checkBatteryExemption(): Boolean {
+        val pm = context.getSystemService(PowerManager::class.java)
+        return runCatching { pm?.isIgnoringBatteryOptimizations(context.packageName) == true }.getOrDefault(false)
+    }
+
     var notificationsGranted by remember { mutableStateOf(checkNotificationsGranted()) }
     var storageGranted by remember { mutableStateOf(workspace.hasFullStorageAccess()) }
+    var batteryIgnored by remember { mutableStateOf(checkBatteryExemption()) }
 
     val biometricAvailable = remember(context) {
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
@@ -139,12 +149,13 @@ fun WelcomeOnboardingScreen(
         }.getOrDefault(false)
     }
 
-    // Re-check permissions immediately when returning from Android Settings (All Files Access)
+    // Re-check permissions immediately when returning from Android Settings (All Files / Battery)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsGranted = checkNotificationsGranted()
                 storageGranted = workspace.hasFullStorageAccess()
+                batteryIgnored = checkBatteryExemption()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -192,6 +203,22 @@ fun WelcomeOnboardingScreen(
                     Manifest.permission.WRITE_EXTERNAL_STORAGE
                 )
             )
+        }
+    }
+
+    fun requestBatteryExemption() {
+        tapHaptic()
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }.onFailure {
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null)
+                    )
+                )
+            }
         }
     }
 
@@ -448,11 +475,13 @@ fun WelcomeOnboardingScreen(
                                     selectedCases = selectedCases,
                                     notificationsGranted = notificationsGranted,
                                     storageGranted = storageGranted,
+                                    batteryOptimizationIgnored = batteryIgnored,
                                     biometricAvailable = biometricAvailable,
                                     biometricEnabled = prefs.biometricLockEnabled,
                                     reducedMotion = reducedMotion,
                                     onRequestNotifications = ::requestNotifications,
                                     onRequestStorage = ::requestStorageAccess,
+                                    onRequestBatteryOptimization = ::requestBatteryExemption,
                                     onToggleBiometric = {
                                         tapHaptic()
                                         viewModel.setBiometricLock(it)
@@ -463,6 +492,7 @@ fun WelcomeOnboardingScreen(
                                     selectedCases = selectedCases,
                                     notificationsGranted = notificationsGranted,
                                     storageGranted = storageGranted,
+                                    batteryOptimizationIgnored = batteryIgnored,
                                     biometricEnabled = prefs.biometricLockEnabled,
                                     reducedMotion = reducedMotion
                                 )
@@ -478,7 +508,7 @@ fun WelcomeOnboardingScreen(
                 val ctaLabel = when (step) {
                     0 -> "Let's Set Up"
                     1 -> "Continue to Permissions"
-                    2 -> if (notificationsGranted && (OnboardingUseCase.SFTP_FILES !in selectedCases || storageGranted)) {
+                    2 -> if (notificationsGranted && batteryIgnored && (OnboardingUseCase.SFTP_FILES !in selectedCases || storageGranted)) {
                         "All Granted — Next"
                     } else {
                         "Continue"

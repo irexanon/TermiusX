@@ -171,32 +171,58 @@ class SftpClientSession(
      */
     suspend fun execShellCommand(
         command: String,
-        timeoutMs: Long = 180_000L
+        timeoutMs: Long = 180_000L,
+        stdinPayload: ByteArray? = null
     ): RemoteExecResult = withContext(Dispatchers.IO) {
         if (!primarySession.isConnected) error("SSH session is disconnected.")
         val ch = primarySession.openChannel("exec") as ChannelExec
         try {
             ch.setCommand(command)
-            ch.inputStream = null
             val stdoutBuf = ByteArrayOutputStream()
             val stderrBuf = ByteArrayOutputStream()
             ch.setErrStream(stderrBuf)
             val inp = ch.inputStream
+            val out = if (stdinPayload != null) ch.outputStream else null
+            if (stdinPayload == null) {
+                ch.inputStream = null
+            }
             ch.connect(10_000)
+
+            if (stdinPayload != null && out != null) {
+                try {
+                    out.write(stdinPayload)
+                    out.flush()
+                } finally {
+                    runCatching { out.close() }
+                    stdinPayload.fill(0)
+                }
+            }
 
             val deadline = System.currentTimeMillis() + timeoutMs
             val readBuf = ByteArray(4096)
+            val maxOutputBytes = 4 * 1024 * 1024
             while (System.currentTimeMillis() < deadline) {
-                val n = inp.read(readBuf)
-                if (n > 0) {
-                    stdoutBuf.write(readBuf, 0, n)
-                } else {
-                    var waitMs = 0L
-                    while (!ch.isClosed && waitMs < 3000L) {
-                        Thread.sleep(25)
-                        waitMs += 25
+                if (inp.available() > 0) {
+                    val n = inp.read(readBuf)
+                    if (n > 0) {
+                        val remaining = maxOutputBytes - stdoutBuf.size()
+                        if (remaining > 0) {
+                            stdoutBuf.write(readBuf, 0, minOf(n, remaining))
+                        }
+                    } else if (n < 0) {
+                        break
+                    }
+                } else if (ch.isClosed) {
+                    // Drain any final buffered bytes
+                    while (inp.available() > 0) {
+                        val n = inp.read(readBuf)
+                        if (n <= 0) break
+                        val remaining = maxOutputBytes - stdoutBuf.size()
+                        if (remaining > 0) stdoutBuf.write(readBuf, 0, minOf(n, remaining))
                     }
                     break
+                } else {
+                    Thread.sleep(20)
                 }
             }
             RemoteExecResult(
@@ -224,17 +250,12 @@ class SftpClientSession(
         }
     }
 
-    // --- Sudo-Assisted SFTP Fallbacks (matching ServerBox SftpSudoHelper) ---
-
-    private fun buildSudoCommand(innerCmd: String, sudoPassword: String): String {
-        val wrapped = "($innerCmd) 2>&1"
-        val escapedWrapped = SftpArchiveHelper.shellSingleQuote(wrapped)
-        val escapedPwd = sudoPassword.replace("'", "'\\''")
-        return "printf '%s\\n' '$escapedPwd' | sudo -S -p '' -- sh -c $escapedWrapped"
-    }
+    // --- Sudo-Assisted SFTP Fallbacks (password piped securely via stdin, never in argv) ---
 
     suspend fun runSudo(innerCmd: String, sudoPassword: String, timeoutMs: Long = 180_000L): String {
-        val res = execShellCommand(buildSudoCommand(innerCmd, sudoPassword), timeoutMs)
+        val cmd = buildSudoCommandWithoutSecret(innerCmd)
+        val stdinBytes = (sudoPassword + "\n").toByteArray(Charsets.UTF_8)
+        val res = execShellCommand(cmd, timeoutMs, stdinPayload = stdinBytes)
         if (res.exitCode != 0) {
             val detail = (res.stdout + "\n" + res.stderr).trim()
             if ("incorrect password" in detail.lowercase() || "sorry, try again" in detail.lowercase()) {
@@ -407,21 +428,24 @@ class SftpClientSession(
         val estimatedTotal = computeRemoteDirSize(ch, remoteDir).coerceAtLeast(1L)
         onProgress(0L, estimatedTotal)
 
-        fun recurse(rDir: String, lDir: File) {
-            if (cancelled.get()) return
+        val rootCanonical = targetLocalDir.canonicalFile
+
+        fun recurse(rDir: String, lDir: File, depth: Int) {
+            if (cancelled.get() || depth > 32) return
             lDir.mkdirs()
             @Suppress("UNCHECKED_CAST")
             val entries = ch.ls(escapeSftpGlob(rDir)) as java.util.Vector<ChannelSftp.LsEntry>
             for (entry in entries) {
                 if (cancelled.get()) break
-                if (entry.filename == "." || entry.filename == "..") continue
-                val childRemote = joinRemotePath(rDir, entry.filename)
-                val childLocal = File(lDir, entry.filename)
+                val rawName = entry.filename
+                if (rawName == "." || rawName == "..") continue
+                val childLocal = resolveSafeLocalChild(rootCanonical, lDir, rawName) ?: continue
+                val childRemote = joinRemotePath(rDir, rawName)
                 val isDir = if (entry.attrs.isLink) {
                     runCatching { ch.stat(childRemote).isDir }.getOrDefault(false)
                 } else entry.attrs.isDir
                 if (isDir) {
-                    recurse(childRemote, childLocal)
+                    recurse(childRemote, childLocal, depth + 1)
                 } else {
                     var fileBytes = 0L
                     val monitor = createThrottledMonitor(entry.attrs.size, cancelled) { cur, _ ->
@@ -436,7 +460,7 @@ class SftpClientSession(
             }
         }
 
-        recurse(remoteDir, targetLocalDir)
+        recurse(remoteDir, targetLocalDir, 0)
         onProgress(doneTotal, estimatedTotal)
     }
 
@@ -605,6 +629,29 @@ class SftpClientSession(
     }
 
     companion object {
+        internal fun buildSudoCommandWithoutSecret(innerCmd: String): String {
+            val wrapped = "($innerCmd) 2>&1"
+            val escapedWrapped = SftpArchiveHelper.shellSingleQuote(wrapped)
+            return "sudo -S -p '' -- sh -c $escapedWrapped"
+        }
+
+        internal fun resolveSafeLocalChild(rootDir: File, parentDir: File, untrustedEntryName: String): File? {
+            if (untrustedEntryName.isBlank() ||
+                untrustedEntryName == "." ||
+                untrustedEntryName == ".." ||
+                untrustedEntryName.contains('/') ||
+                untrustedEntryName.contains('\\') ||
+                untrustedEntryName.contains('\u0000')
+            ) {
+                return null
+            }
+            val rootCanon = runCatching { rootDir.canonicalPath }.getOrNull() ?: return null
+            val candidate = File(parentDir, untrustedEntryName)
+            val candCanon = runCatching { candidate.canonicalPath }.getOrNull() ?: return null
+            val prefix = if (rootCanon.endsWith(File.separator)) rootCanon else "$rootCanon${File.separator}"
+            return if (candCanon.startsWith(prefix)) candidate else null
+        }
+
         fun resolveDisplayName(resolver: ContentResolver, uri: Uri): String? {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {

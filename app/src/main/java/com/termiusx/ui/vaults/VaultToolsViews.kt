@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -99,6 +100,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.res.stringResource
+import com.termiusx.R
 import com.termiusx.data.local.ConnectionProtocol
 import com.termiusx.data.local.HostEntity
 import com.termiusx.data.local.KeychainEntity
@@ -110,6 +113,7 @@ import com.termiusx.data.local.SessionLogEntity
 import com.termiusx.data.local.SnippetEntity
 import com.termiusx.ssh.SshConfigParser
 import com.termiusx.ssh.SshKeyAlgorithm
+import com.termiusx.ssh.TunnelEngine
 import com.termiusx.terminal.MultiHostExecStatus
 import com.termiusx.terminal.TerminalTabState
 import com.termiusx.ui.TermiVaultViewModel
@@ -174,20 +178,40 @@ fun KeychainSection(
             Button(
                 onClick = { showGenerateDialog = true },
                 shape = CircleShape,
-                modifier = Modifier.weight(1f).height(48.dp).testTag("btn_generate_key")
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("btn_generate_key")
             ) {
                 Icon(Icons.Filled.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Generate", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = "Generate",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             OutlinedButton(
                 onClick = { showImportDialog = true },
                 shape = CircleShape,
-                modifier = Modifier.weight(1f).height(48.dp).testTag("btn_import_key")
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("btn_import_key")
             ) {
                 Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Import", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = "Import",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             FilledTonalIconButton(
                 onClick = { showPasswordDialog = true },
@@ -878,6 +902,13 @@ fun PortForwardingSection(
                                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                         )
                                     }
+                                    if (type == PortForwardType.DYNAMIC && !TunnelEngine.isLoopbackBindHost(rule.bindHost)) {
+                                        StatusPillBadge(
+                                            label = stringResource(R.string.tunnel_socks5_lan_badge),
+                                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
                                 }
                                 val mappingText = if (type == PortForwardType.DYNAMIC) {
                                     "SOCKS5 ${rule.bindHost}:${rule.bindPort} via ${parentHost?.label ?: "Host"}"
@@ -1112,6 +1143,62 @@ private fun PortForwardWizardDialog(
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                        if (type == PortForwardType.DYNAMIC && !TunnelEngine.isLoopbackBindHost(bindHost)) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("socks5_lan_warning_banner")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Warning,
+                                            contentDescription = stringResource(R.string.tunnel_socks5_lan_warning_title),
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.tunnel_socks5_lan_warning_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(
+                                            R.string.tunnel_socks5_lan_warning_body,
+                                            bindHost.trim()
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    TextButton(
+                                        onClick = { bindHost = "127.0.0.1" },
+                                        modifier = Modifier
+                                            .align(Alignment.End)
+                                            .testTag("socks5_use_loopback_button")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.tunnel_socks5_use_loopback),
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
                         }
                         if (type != PortForwardType.DYNAMIC) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

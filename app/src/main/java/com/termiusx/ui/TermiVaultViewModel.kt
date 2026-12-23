@@ -52,11 +52,20 @@ enum class MainDestination(val route: String, val label: String) {
     SETTINGS("settings", "Settings")
 }
 
+sealed class PinVerifyResult {
+    data object Unlocked : PinVerifyResult()
+    data class Incorrect(val remainingAttempts: Int) : PinVerifyResult()
+    data class LockedOut(val retryAfterSeconds: Int) : PinVerifyResult()
+}
+
 class TermiVaultViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AppDatabase.getInstance(application)
     val repository = VaultRepository(db)
     val prefsRepository = UserPreferencesRepository(application)
     val sessionManager = TerminalSessionManager(application, repository)
+
+    private val _preferencesLoaded = MutableStateFlow(false)
+    val preferencesLoaded: StateFlow<Boolean> = _preferencesLoaded.asStateFlow()
 
     val preferences: StateFlow<UserPreferences> = prefsRepository.preferences
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
@@ -108,6 +117,8 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
 
     private var lastBackgroundTimestamp: Long = 0L
     private var initialLockEvaluated = false
+    private var failedPinAttempts = 0
+    private var pinLockoutUntilMs = 0L
 
     init {
         sessionManager.defaultThemeIdProvider = { preferences.value.defaultThemeId }
@@ -119,7 +130,8 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         viewModelScope.launch {
-            preferences.collect { prefs ->
+            prefsRepository.preferences.collect { prefs ->
+                _preferencesLoaded.value = true
                 sessionManager.defaultCompressionEnabled = prefs.defaultCompression
                 sessionManager.defaultTerminalType = prefs.terminalType
                 sessionManager.defaultKeepAliveIntervalSec = prefs.keepAliveIntervalSec
@@ -136,6 +148,7 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun evaluateInitialLock(biometricEnabled: Boolean, hasPin: Boolean, deviceSupportsAuth: Boolean) {
+        if (!_preferencesLoaded.value) return
         if (!initialLockEvaluated) {
             initialLockEvaluated = true
             _isLocked.value = (biometricEnabled && deviceSupportsAuth) || hasPin
@@ -147,6 +160,7 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun onAppForegrounded(deviceSupportsAuth: Boolean) {
+        if (!_preferencesLoaded.value) return
         val prefs = preferences.value
         val lockConfigured = (prefs.biometricLockEnabled && deviceSupportsAuth) || prefs.appPinHash.isNotBlank()
         if (!lockConfigured) {
@@ -163,6 +177,8 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun unlockVault() {
+        failedPinAttempts = 0
+        pinLockoutUntilMs = 0L
         _isLocked.value = false
         lastBackgroundTimestamp = 0L
     }
@@ -177,6 +193,33 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
         val ok = VaultCrypto.verifyPin(pin, hash)
         if (ok) unlockVault()
         return ok
+    }
+
+    suspend fun verifyPinAsync(pin: String): PinVerifyResult {
+        val now = System.currentTimeMillis()
+        if (now < pinLockoutUntilMs) {
+            val remainingSec = ((pinLockoutUntilMs - now + 999L) / 1000L).toInt().coerceAtLeast(1)
+            return PinVerifyResult.LockedOut(remainingSec)
+        }
+        val hash = preferences.value.appPinHash
+        if (hash.isBlank()) return PinVerifyResult.Incorrect(0)
+        val ok = withContext(Dispatchers.Default) {
+            VaultCrypto.verifyPin(pin, hash)
+        }
+        return if (ok) {
+            unlockVault()
+            PinVerifyResult.Unlocked
+        } else {
+            failedPinAttempts++
+            val maxAttempts = 5
+            if (failedPinAttempts >= maxAttempts) {
+                failedPinAttempts = 0
+                pinLockoutUntilMs = System.currentTimeMillis() + 30_000L
+                PinVerifyResult.LockedOut(30)
+            } else {
+                PinVerifyResult.Incorrect(maxAttempts - failedPinAttempts)
+            }
+        }
     }
 
     fun setAppPin(pin: String) {
@@ -254,8 +297,17 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
         return sessionManager.openHostSession(host, prefs.defaultThemeId, prefs.autoRecordLogs)
     }
 
-    fun openSftpForHost(host: HostEntity, initialPath: String? = null): String {
-        return sessionManager.openSftpSession(host, preferences.value.defaultThemeId, initialPath)
+    fun openSftpForHost(
+        host: HostEntity,
+        initialPath: String? = null,
+        pendingUploadUri: Uri? = null
+    ): String {
+        return sessionManager.openSftpSession(
+            host = host,
+            defaultThemeId = preferences.value.defaultThemeId,
+            initialPath = initialPath,
+            pendingUploadUri = pendingUploadUri
+        )
     }
 
     fun setSftpShowFoldersFirst(enabled: Boolean) {

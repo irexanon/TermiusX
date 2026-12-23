@@ -124,6 +124,7 @@ class TerminalSurfaceView(context: Context) : View(context) {
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val scrollbarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strikePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val drawRunBuilder = StringBuilder(256)
 
     private var cellWidth: Float = 20f
     private var cellHeight: Float = 40f
@@ -822,7 +823,15 @@ class TerminalSurfaceView(context: Context) : View(context) {
             }
         }
 
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            performClick()
+        }
         gestureDetector.onTouchEvent(event)
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
         return true
     }
 
@@ -1173,17 +1182,17 @@ class TerminalSurfaceView(context: Context) : View(context) {
                         // Fast-path: batch contiguous printable ASCII cells with identical style
                         if (cell.width == 1 && text.length == 1 && text[0].code in 0x21..0x7E && !onBlockCursor) {
                             val runStart = col
-                            val sb = StringBuilder()
+                            drawRunBuilder.setLength(0)
                             while (col < cells.size) {
                                 val nextCell = cells[col]
                                 val nextCursorBlock = isCursorHere && effCursorShape == TerminalCursorShape.BLOCK && col == snap.cursorCol
                                 if (nextCursorBlock || nextCell.width != 1 || nextCell.style != style ||
                                     nextCell.text.length != 1 || nextCell.text[0].code !in 0x20..0x7E
                                 ) break
-                                sb.append(nextCell.text[0])
+                                drawRunBuilder.append(nextCell.text[0])
                                 col++
                             }
-                            canvas.drawText(sb.toString(), padH + runStart * cellWidth, baseY, textPaint)
+                            canvas.drawText(drawRunBuilder, 0, drawRunBuilder.length, padH + runStart * cellWidth, baseY, textPaint)
                             // Draw decorations across the batched run
                             drawCellDecorations(
                                 canvas,

@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,8 +75,10 @@ import androidx.compose.ui.unit.dp
 import com.termiusx.R
 import com.termiusx.ssh.HostKeyVerificationPrompt
 import com.termiusx.ssh.KeyboardInteractivePrompt
+import com.termiusx.ui.PinVerifyResult
 import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.launch
 
 @Composable
 fun BiometricLockOverlay(
@@ -83,13 +86,15 @@ fun BiometricLockOverlay(
     hasPin: Boolean = false,
     biometricAvailable: Boolean = true,
     onUnlockClick: () -> Unit,
-    onVerifyPin: (String) -> Boolean = { false }
+    onVerifyPin: suspend (String) -> PinVerifyResult = { PinVerifyResult.Incorrect(0) }
 ) {
     val appName = stringResource(R.string.app_name)
     val reducedMotion = rememberReducedMotion()
+    val scope = rememberCoroutineScope()
     var appeared by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (appeared || reducedMotion) 1f else 0.90f,
         animationSpec = if (reducedMotion) tween(0) else spring(
@@ -102,13 +107,31 @@ fun BiometricLockOverlay(
     LaunchedEffect(Unit) { appeared = true }
 
     fun submitPin(code: String) {
-        if (code.length < 4) return
-        if (onVerifyPin(code)) {
-            pinError = null
-            pinInput = ""
-        } else {
-            pinError = "Incorrect passcode. Try again."
-            pinInput = ""
+        if (code.length < 4 || isVerifying) return
+        isVerifying = true
+        scope.launch {
+            try {
+                when (val result = onVerifyPin(code)) {
+                    PinVerifyResult.Unlocked -> {
+                        pinError = null
+                        pinInput = ""
+                    }
+                    is PinVerifyResult.Incorrect -> {
+                        pinError = if (result.remainingAttempts > 0) {
+                            "Incorrect passcode. ${result.remainingAttempts} attempts remaining."
+                        } else {
+                            "Incorrect passcode. Try again."
+                        }
+                        pinInput = ""
+                    }
+                    is PinVerifyResult.LockedOut -> {
+                        pinError = "Too many attempts. Wait ${result.retryAfterSeconds}s or use biometrics."
+                        pinInput = ""
+                    }
+                }
+            } finally {
+                isVerifying = false
+            }
         }
     }
 
@@ -136,7 +159,7 @@ fun BiometricLockOverlay(
                     modifier = Modifier
                         .size(86.dp)
                         .clip(RoundedCornerShape(26.dp))
-                        .background(Color(0xFF081327)),
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -244,11 +267,11 @@ fun BiometricLockOverlay(
                         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             rowDigits.forEach { digit ->
                                 PinPadButton(label = digit) {
-                                    if (pinInput.length < 6) {
+                                    if (!isVerifying && pinInput.length < 6) {
                                         pinError = null
                                         pinInput += digit
-                                        if (pinInput.length in 4..6 && onVerifyPin(pinInput)) {
-                                            pinInput = ""
+                                        if (pinInput.length == 6) {
+                                            submitPin(pinInput)
                                         }
                                     }
                                 }
@@ -275,16 +298,16 @@ fun BiometricLockOverlay(
                             Spacer(Modifier.size(64.dp))
                         }
                         PinPadButton(label = "0") {
-                            if (pinInput.length < 6) {
+                            if (!isVerifying && pinInput.length < 6) {
                                 pinError = null
                                 pinInput += "0"
-                                if (pinInput.length in 4..6 && onVerifyPin(pinInput)) {
-                                    pinInput = ""
+                                if (pinInput.length == 6) {
+                                    submitPin(pinInput)
                                 }
                             }
                         }
                         Surface(
-                            onClick = { if (pinInput.isNotEmpty()) pinInput = pinInput.dropLast(1) },
+                            onClick = { if (!isVerifying && pinInput.isNotEmpty()) pinInput = pinInput.dropLast(1) },
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
                             shape = CircleShape,

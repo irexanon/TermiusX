@@ -86,6 +86,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -252,12 +253,6 @@ fun TerminalWorkspaceScreen(
                         h.username.contains(needle, ignoreCase = true)
                 }
             }
-        }
-        val quickStartHosts = remember(hosts) {
-            hosts.sortedWith(
-                compareByDescending<HostEntity> { it.lastConnectedAt ?: 0L }
-                    .thenBy { it.label.lowercase() }
-            ).take(6)
         }
 
         Column(
@@ -479,86 +474,82 @@ fun TerminalWorkspaceScreen(
                     }
                 }
             } else {
-                // Clean empty state + saved hosts for fast 1-tap connect
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                // Clean empty Connections view — only live connections appear here (never duplicate saved Hosts)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    item(key = "empty_connections_hero") {
-                        Column(
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.widthIn(max = 360.dp)
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = if (quickStartHosts.isEmpty()) 72.dp else 20.dp, horizontal = 16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .size(72.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Terminal,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                            Spacer(Modifier.height(14.dp))
-                            Text(
-                                text = "No Active Connections",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "Tap a saved host or type ssh user@hostname above to launch a live terminal session.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            if (quickStartHosts.isEmpty()) {
-                                Spacer(Modifier.height(20.dp))
-                                Button(
-                                    onClick = {
-                                        quickConnectInitialTarget = ""
-                                        showQuickConnect = true
-                                    },
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("term_empty_quick_connect")
-                                ) {
-                                    Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Quick Connect", fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-                    }
-
-                    if (quickStartHosts.isNotEmpty()) {
-                        item(key = "quick_hosts_header") {
-                            Text(
-                                text = "Hosts",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+                            Icon(
+                                imageVector = Icons.Filled.Terminal,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(34.dp)
                             )
                         }
-                        items(quickStartHosts, key = { it.id }) { host ->
-                            QuickHostRowCard(
-                                host = host,
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "No Active Connections",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Your live SSH terminals and SFTP sessions will appear here while running.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
                                 onClick = {
-                                    viewModel.connectHost(host, forceNewTab = false)
+                                    quickConnectInitialTarget = ""
+                                    showQuickConnect = true
+                                },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("term_empty_quick_connect")
+                            ) {
+                                Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Quick Connect", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.sessionManager.openLocalShell(prefs.defaultThemeId, prefs.autoRecordLogs)
                                     onEnterFullscreen()
-                                }
-                            )
+                                },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("term_empty_local_shell")
+                            ) {
+                                Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Local Shell", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
@@ -826,33 +817,29 @@ fun TerminalWorkspaceScreen(
                         }
                     },
                     onOpenUrl = { url ->
-                        runCatching {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (!com.termiusx.terminal.TerminalEmulator.isSafeHyperlinkUrl(url)) {
+                            viewModel.postMessage("Blocked unsafe link scheme")
+                        } else {
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            }.onFailure {
+                                viewModel.postMessage("Could not open link")
                             }
-                            context.startActivity(intent)
-                        }.onFailure {
-                            viewModel.postMessage("Could not open link")
                         }
                     }
                 )
 
-                // Smart Termius-style Connection UX:
-                // Full handshake sheet ONLY for first-time connections, errors, or when user expands details.
-                // Known returning hosts use a sleek floating pill with an animated squircle perimeter ring.
-                var expandConnectingDetails by remember(activeTab.id) { mutableStateOf(false) }
-                LaunchedEffect(activeTab.id, activeTab.status) {
-                    if (activeTab.status == SessionStatus.CONNECTED) {
-                        expandConnectingDetails = false
-                    }
-                }
+                // Full handshake sheet ONLY for first-time connections & errors.
+                // Returning hosts connect cleanly via the animated icon badge on Hosts & the bottom tab bar.
                 val isRemoteConnecting = (
                     activeTab.status == SessionStatus.CONNECTING ||
                         activeTab.status == SessionStatus.RECONNECTING
                     ) && activeTab.protocol != ConnectionProtocol.LOCAL
                 val showFullConnectionSheet = activeTab.status == SessionStatus.ERROR ||
-                    (isRemoteConnecting && (activeTab.isFirstTimeConnection || expandConnectingDetails))
-                val showCompactConnectingPill = isRemoteConnecting && !showFullConnectionSheet
+                    (isRemoteConnecting && activeTab.isFirstTimeConnection)
                 val linkedHost = activeTab.hostId?.let { hostById[it] }
                 val activeTabHostIcon = HostIconStyle.fromId(linkedHost?.osIcon)
 
@@ -867,8 +854,8 @@ fun TerminalWorkspaceScreen(
                         hostIcon = activeTabHostIcon,
                         accentColor = activeScheme.cursor,
                         canEditHost = linkedHost != null,
-                        canCollapse = isRemoteConnecting && !activeTab.isFirstTimeConnection,
-                        onCollapse = { expandConnectingDetails = false },
+                        canCollapse = false,
+                        onCollapse = {},
                         onCancel = { viewModel.sessionManager.closeTerminalTab(activeTab.id) },
                         onStartOver = {
                             viewModel.sessionManager.reconnectTerminalTab(activeTab.id, prefs.defaultThemeId)
@@ -876,22 +863,6 @@ fun TerminalWorkspaceScreen(
                         onEditHost = {
                             if (linkedHost != null) editingFailedHost = linkedHost
                         }
-                    )
-                }
-
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showCompactConnectingPill,
-                    enter = fadeIn() + slideInVertically { it },
-                    exit = fadeOut() + slideOutVertically { it },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    CompactConnectingPill(
-                        tab = activeTab,
-                        hostIcon = activeTabHostIcon,
-                        onExpandDetails = { expandConnectingDetails = true },
-                        onCancel = { viewModel.sessionManager.closeTerminalTab(activeTab.id) }
                     )
                 }
             }

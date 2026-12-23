@@ -207,8 +207,16 @@ class LocalWorkspaceManager(private val appContext: Context) {
         }
     }
 
-    fun createManageAllFilesFallbackIntent(): Intent =
-        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun createManageAllFilesFallbackIntent(): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${appContext.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
 
     fun defaultRootDir(): File {
         if (hasFullStorageAccess()) {
@@ -241,9 +249,6 @@ class LocalWorkspaceManager(private val appContext: Context) {
                 return true
             }
             if (canonical == ANDROID_STORAGE_ROOT || canonical.startsWith("$ANDROID_STORAGE_ROOT/")) {
-                return true
-            }
-            if (canonical == "/sdcard" || canonical.startsWith("/sdcard/")) {
                 return true
             }
         }
@@ -337,6 +342,13 @@ class LocalWorkspaceManager(private val appContext: Context) {
     }
 
     fun openFileExternally(context: Context, file: File) {
+        val sharedCacheCanon = runCatching { File(appContext.cacheDir, "shared").canonicalPath }.getOrNull()
+        val fileCanon = runCatching { file.canonicalPath }.getOrNull()
+        val inSharedCache = sharedCacheCanon != null && fileCanon != null &&
+            fileCanon.startsWith("$sharedCacheCanon${File.separator}")
+        require(isWithinAllowedRoots(file) || inSharedCache) {
+            "File is outside shareable workspace roots."
+        }
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -355,18 +367,18 @@ class LocalWorkspaceManager(private val appContext: Context) {
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
         }
         context.startActivity(Intent.createChooser(viewIntent, "Open ${file.name}"))
     }
 
     fun resolveUniqueLocalFile(parentDir: File, fileName: String): File {
-        var candidate = File(parentDir, fileName)
+        val safeName = sanitizeFileName(fileName)
+        var candidate = File(parentDir, safeName)
         if (!candidate.exists()) return candidate
-        val dotIdx = fileName.lastIndexOf('.')
-        val stem = if (dotIdx > 0) fileName.substring(0, dotIdx) else fileName
-        val ext = if (dotIdx > 0) fileName.substring(dotIdx) else ""
+        val dotIdx = safeName.lastIndexOf('.')
+        val stem = if (dotIdx > 0) safeName.substring(0, dotIdx) else safeName
+        val ext = if (dotIdx > 0) safeName.substring(dotIdx) else ""
         var counter = 1
         while (counter < 999) {
             candidate = File(parentDir, "${stem}_$counter$ext")

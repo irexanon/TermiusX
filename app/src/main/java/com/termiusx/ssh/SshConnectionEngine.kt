@@ -265,7 +265,22 @@ class LocalShellTransport(
 
     override fun resizePty(cols: Int, rows: Int) = Unit
 
-    override fun isConnected(): Boolean = runCatching { process.isAlive }.getOrDefault(false)
+    private fun isProcessAliveCompat(): Boolean {
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            runCatching { process.isAlive }.getOrDefault(false)
+        } else {
+            try {
+                process.exitValue()
+                false
+            } catch (_: IllegalThreadStateException) {
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    override fun isConnected(): Boolean = isProcessAliveCompat()
 
     override fun isCleanRemoteExit(): Boolean = true
 
@@ -273,9 +288,11 @@ class LocalShellTransport(
         runCatching { outputStream.close() }
         runCatching { inputStream.close() }
         runCatching { process.destroy() }
-        runCatching {
-            if (process.isAlive) {
-                process.destroyForcibly()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            runCatching {
+                if (process.isAlive) {
+                    process.destroyForcibly()
+                }
             }
         }
     }
@@ -380,7 +397,7 @@ object SshConnectionEngine {
 
             val session = jsch.getSession(config.effectiveUsername, connectHost, connectPort)
             if (config.effectivePassword.isNotEmpty()) {
-                session.setPassword(config.effectivePassword)
+                session.setPassword(config.effectivePassword.toByteArray(Charsets.UTF_8))
             }
 
             // Configure HTTP / SOCKS5 proxy on first hop if enabled
@@ -767,18 +784,26 @@ object SshConnectionEngine {
 
             val deadline = System.currentTimeMillis() + timeoutMs
             val readBuf = ByteArray(4096)
+            val maxBytes = 4 * 1024 * 1024
             while (System.currentTimeMillis() < deadline) {
-                val n = input.read(readBuf)
-                if (n > 0) {
-                    stdoutBuf.write(readBuf, 0, n)
-                } else {
-                    // EOF reached; wait briefly for SSH_MSG_CHANNEL_REQUEST(exit-status) & close
-                    var waitMs = 0L
-                    while (!channel.isClosed && waitMs < 3000L) {
-                        Thread.sleep(25)
-                        waitMs += 25
+                if (input.available() > 0) {
+                    val n = input.read(readBuf)
+                    if (n > 0) {
+                        val remaining = maxBytes - stdoutBuf.size()
+                        if (remaining > 0) stdoutBuf.write(readBuf, 0, minOf(n, remaining))
+                    } else if (n < 0) {
+                        break
+                    }
+                } else if (channel.isClosed) {
+                    while (input.available() > 0) {
+                        val n = input.read(readBuf)
+                        if (n <= 0) break
+                        val remaining = maxBytes - stdoutBuf.size()
+                        if (remaining > 0) stdoutBuf.write(readBuf, 0, minOf(n, remaining))
                     }
                     break
+                } else {
+                    Thread.sleep(20)
                 }
             }
             val exitCode = channel.exitStatus
@@ -837,7 +862,8 @@ object SshConnectionEngine {
 
     suspend fun openLocalShell(context: Context, terminalType: String = "xterm-256color"): LocalShellTransport =
         withContext(Dispatchers.IO) {
-            val pb = ProcessBuilder("/system/bin/sh", "-i")
+            val shellBin = if (java.io.File("/system/bin/sh").exists()) "/system/bin/sh" else "/bin/sh"
+            val pb = ProcessBuilder(shellBin, "-i")
             pb.directory(context.filesDir)
             pb.redirectErrorStream(true)
             val env = pb.environment()

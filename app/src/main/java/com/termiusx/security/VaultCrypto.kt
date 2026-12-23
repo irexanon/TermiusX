@@ -138,7 +138,11 @@ object VaultCrypto {
         require(pin.length >= 4) { "PIN must be at least 4 digits" }
         val salt = ByteArray(16).apply { SecureRandom().nextBytes(this) }
         val spec = PBEKeySpec(pin.toCharArray(), salt, 60_000, 256)
-        val hash = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        val hash = try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
         return Base64.encodeToString(salt, Base64.NO_WRAP) + ":" + Base64.encodeToString(hash, Base64.NO_WRAP)
     }
 
@@ -150,7 +154,11 @@ object VaultCrypto {
             val salt = Base64.decode(parts[0], Base64.NO_WRAP)
             val expected = Base64.decode(parts[1], Base64.NO_WRAP)
             val spec = PBEKeySpec(pin.toCharArray(), salt, 60_000, 256)
-            val actual = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            val actual = try {
+                SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+            } finally {
+                spec.clearPassword()
+            }
             MessageDigest.isEqual(expected, actual)
         }.getOrDefault(false)
     }
@@ -169,12 +177,17 @@ object VaultCrypto {
         val builder = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setDigests(KeyProperties.DIGEST_SHA256)
-        if (requireBiometric && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (requireBiometric) {
             builder.setUserAuthenticationRequired(true)
-            builder.setUserAuthenticationParameters(
-                30,
-                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
-            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setUserAuthenticationParameters(
+                    30,
+                    KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                builder.setUserAuthenticationValidityDurationSeconds(30)
+            }
         }
         kpg.initialize(builder.build())
         val kp = kpg.generateKeyPair()
@@ -275,8 +288,12 @@ object VaultCrypto {
 
     private fun derivePassphraseKey(passphrase: String, salt: ByteArray): SecretKey {
         val spec = PBEKeySpec(passphrase.toCharArray(), salt, 120_000, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val bytes = factory.generateSecret(spec).encoded
+        val bytes = try {
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            factory.generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
         return SecretKeySpec(bytes, "AES")
     }
 }

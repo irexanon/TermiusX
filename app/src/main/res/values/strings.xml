@@ -7,4 +7,8 @@
     <string name="notif_channel_sessions_name">Active Connections</string>
     <string name="notif_channel_sessions_desc">Keeps SSH sessions, SFTP transfers, and port-forwarding tunnels alive in the background.</string>
     <string name="notif_action_disconnect_all">Disconnect All</string>
+    <string name="tunnel_socks5_lan_badge">LAN EXPOSED</string>
+    <string name="tunnel_socks5_lan_warning_title">Unauthenticated LAN Proxy</string>
+    <string name="tunnel_socks5_lan_warning_body">Binding SOCKS5 to %1$s allows any device on your network to route traffic through this SSH host without authentication. Use 127.0.0.1 unless you intentionally need LAN access.</string>
+    <string name="tunnel_socks5_use_loopback">Use 127.0.0.1</string>
 </resources>

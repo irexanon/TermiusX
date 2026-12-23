@@ -23,7 +23,21 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -97,14 +111,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -144,6 +155,7 @@ import com.termiusx.ui.theme.JetBrainsMonoFamily
 import com.termiusx.ui.theme.TermiVaultTheme
 import com.termiusx.ui.theme.TermiVaultThemeExtras
 import com.termiusx.ui.theme.TerminalThemes
+import com.termiusx.ui.theme.rememberReducedMotion
 import com.termiusx.ui.vaults.VaultsScreen
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -291,6 +303,7 @@ private fun TermiVaultAppRoot(
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val preferencesLoaded by viewModel.preferencesLoaded.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val hosts by viewModel.hosts.collectAsStateWithLifecycle()
     val keychain by viewModel.keychain.collectAsStateWithLifecycle()
@@ -391,9 +404,12 @@ private fun TermiVaultAppRoot(
         HostIconStyle.fromId(h?.osIcon)
     }
 
-    // Deep links, launcher shortcuts & Share-to-SFTP
-    LaunchedEffect(incomingIntent) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    // Deep links, launcher shortcuts & Share-to-SFTP (gated until preferences load and vault unlocks)
+    LaunchedEffect(incomingIntent, preferencesLoaded, isLocked) {
         val intent = incomingIntent ?: return@LaunchedEffect
+        if (!preferencesLoaded || isLocked) return@LaunchedEffect
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 intent.data?.let { uri ->
@@ -415,10 +431,12 @@ private fun TermiVaultAppRoot(
                     viewModel.setPendingShareUri(sharedUri)
                 }
             }
+            "com.termiusx.action.QUICK_CONNECT",
             "com.termiusx.ACTION_QUICK_CONNECT" -> {
                 viewModel.setPendingQuickConnect("")
                 navigateTo(MainDestination.CONNECTIONS)
             }
+            "com.termiusx.action.LOCAL_SHELL",
             "com.termiusx.ACTION_LOCAL_SHELL" -> {
                 viewModel.sessionManager.openLocalShell(prefs.defaultThemeId, prefs.autoRecordLogs)
                 openTerminalFullscreen()
@@ -439,8 +457,10 @@ private fun TermiVaultAppRoot(
         onKeepScreenOnChanged(prefs.keepScreenOn && isActiveTerminalScreen)
     }
 
-    LaunchedEffect(prefs.biometricLockEnabled, prefs.appPinHash, deviceSupportsAuth) {
-        viewModel.evaluateInitialLock(prefs.biometricLockEnabled, prefs.appPinHash.isNotBlank(), deviceSupportsAuth)
+    LaunchedEffect(preferencesLoaded, prefs.biometricLockEnabled, prefs.appPinHash, deviceSupportsAuth) {
+        if (preferencesLoaded) {
+            viewModel.evaluateInitialLock(prefs.biometricLockEnabled, prefs.appPinHash.isNotBlank(), deviceSupportsAuth)
+        }
     }
 
     LaunchedEffect(prefs.screenPrivacyEnabled, prefs.screenshotAllowUntilMs) {
@@ -553,7 +573,9 @@ private fun TermiVaultAppRoot(
                         when (prefs.shakeAction) {
                             ShakeAction.CLEAR -> viewModel.sessionManager.sendToTerminal(tabId, "\u000C")
                             ShakeAction.TOGGLE_BROADCAST -> viewModel.sessionManager.toggleBroadcastModeForAll()
-                            ShakeAction.HIDE_KEYBOARD -> viewModel.postMessage("Shake detected")
+                            ShakeAction.HIDE_KEYBOARD -> {
+                                keyboardController?.hide()
+                            }
                             ShakeAction.FONT_UP -> viewModel.setFontSize((prefs.terminalFontSizeSp + 1f).coerceAtMost(24f))
                             ShakeAction.FONT_DOWN -> viewModel.setFontSize((prefs.terminalFontSizeSp - 1f).coerceAtLeast(8f))
                             ShakeAction.CLOSE -> viewModel.sessionManager.closeTerminalTab(tabId)
@@ -609,6 +631,15 @@ private fun TermiVaultAppRoot(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    if (!preferencesLoaded) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        )
+        return
+    }
+
     if (!prefs.hasCompletedOnboarding) {
         Box(modifier = Modifier.fillMaxSize()) {
             WelcomeOnboardingScreen(
@@ -621,7 +652,7 @@ private fun TermiVaultAppRoot(
                     hasPin = prefs.appPinHash.isNotBlank(),
                     biometricAvailable = prefs.biometricLockEnabled && deviceSupportsAuth,
                     onUnlockClick = onRequestUnlock,
-                    onVerifyPin = { viewModel.verifyPinAndUnlock(it) }
+                    onVerifyPin = { viewModel.verifyPinAsync(it) }
                 )
             }
         }
@@ -692,7 +723,7 @@ private fun TermiVaultAppRoot(
                                 modifier = Modifier
                                     .size(44.dp)
                                     .clip(RoundedCornerShape(13.dp))
-                                    .background(Color(0xFF081327)),
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -965,7 +996,13 @@ private fun TermiVaultAppRoot(
                         )
                     },
                     bottomBar = {
-                        if (!isActiveTerminalScreen && !isSftpOverlayOpen && !isMonitorOverlayOpen) {
+                        AnimatedVisibility(
+                            visible = !isActiveTerminalScreen && !isSftpOverlayOpen && !isMonitorOverlayOpen,
+                            enter = slideInVertically(
+                                spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMedium)
+                            ) { it } + fadeIn(tween(180)),
+                            exit = slideOutVertically(tween(150)) { it } + fadeOut(tween(120))
+                        ) {
                             Column {
                                 HorizontalDivider(
                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -1098,13 +1135,9 @@ private fun TermiVaultAppRoot(
                             sshHosts.forEach { host ->
                                 Surface(
                                     onClick = {
-                                        val tabId = viewModel.openSftpForHost(host)
+                                        viewModel.openSftpForHost(host, pendingUploadUri = uri)
                                         viewModel.setPendingShareUri(null)
                                         openSftpOverlay()
-                                        scope.launch {
-                                            delay(1500)
-                                            viewModel.sessionManager.enqueueSftpUpload(tabId, uri)
-                                        }
                                         viewModel.postMessage("Connecting SFTP to ${host.label.ifBlank { host.address }}…")
                                     },
                                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1144,13 +1177,20 @@ private fun TermiVaultAppRoot(
             )
         }
 
-        if (isLocked) {
+        if (!preferencesLoaded) {
+            // Prevent sensitive vault contents from flashing before persisted lock preferences load
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            )
+        } else if (isLocked) {
             BiometricLockOverlay(
                 authError = biometricError,
                 hasPin = prefs.appPinHash.isNotBlank(),
                 biometricAvailable = prefs.biometricLockEnabled && deviceSupportsAuth,
                 onUnlockClick = onRequestUnlock,
-                onVerifyPin = { viewModel.verifyPinAndUnlock(it) }
+                onVerifyPin = { viewModel.verifyPinAsync(it) }
             )
         }
     }
@@ -1219,6 +1259,13 @@ private fun DrawerMenuEntry(
     )
 }
 
+private sealed interface MainViewStage {
+    data class Tab(val destination: MainDestination) : MainViewStage
+    data object Sftp : MainViewStage
+    data object Monitor : MainViewStage
+    data class MonitorDetail(val hostId: Long) : MainViewStage
+}
+
 @Composable
 private fun MainBodyContent(
     isSftpOverlayOpen: Boolean,
@@ -1239,27 +1286,102 @@ private fun MainBodyContent(
     onOpenTerminalFullscreen: () -> Unit,
     onExitTerminalFullscreen: () -> Unit
 ) {
-    if (isMonitorOverlayOpen) {
-        if (monitorDetailHost != null) {
-            ServerDetailScreen(
-                host = monitorDetailHost,
-                viewModel = viewModel,
-                onBack = onCloseMonitorDetail,
-                onOpenSsh = { host ->
-                    viewModel.connectHost(host, forceNewTab = false)
-                    onOpenTerminalFullscreen()
-                },
-                onOpenSftp = { host ->
-                    viewModel.openSftpForHost(host)
-                    onOpenSftp()
-                },
-                onOpenSnippets = {
-                    viewModel.selectCategory(VaultCategory.SNIPPETS)
-                    onCloseMonitor()
+    val reducedMotion = rememberReducedMotion()
+    val stage: MainViewStage = when {
+        isMonitorOverlayOpen && monitorDetailHost != null -> MainViewStage.MonitorDetail(monitorDetailHost.id)
+        isMonitorOverlayOpen -> MainViewStage.Monitor
+        isSftpOverlayOpen -> MainViewStage.Sftp
+        else -> MainViewStage.Tab(destination)
+    }
+
+    AnimatedContent(
+        targetState = stage,
+        transitionSpec = {
+            if (reducedMotion) {
+                fadeIn(tween(140)) togetherWith fadeOut(tween(110))
+            } else {
+                val springSpatial = spring<androidx.compose.ui.unit.IntOffset>(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+                val springScale = spring<Float>(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMedium
+                )
+                when {
+                    initialState is MainViewStage.Tab && targetState is MainViewStage.Tab -> {
+                        val forward = (targetState as MainViewStage.Tab).destination.ordinal >
+                            (initialState as MainViewStage.Tab).destination.ordinal
+                        val dir = if (forward) 1 else -1
+                        (slideInHorizontally(springSpatial) { it / 8 * dir } +
+                            scaleIn(springScale, initialScale = 0.98f) +
+                            fadeIn(tween(200)))
+                            .togetherWith(
+                                slideOutHorizontally(tween(160)) { -it / 10 * dir } +
+                                    scaleOut(tween(160), targetScale = 0.98f) +
+                                    fadeOut(tween(140))
+                            )
+                    }
+                    targetState is MainViewStage.MonitorDetail -> {
+                        (slideInHorizontally(springSpatial) { it / 4 } +
+                            scaleIn(springScale, initialScale = 0.96f) +
+                            fadeIn(tween(220)))
+                            .togetherWith(
+                                slideOutHorizontally(tween(180)) { -it / 8 } + fadeOut(tween(140))
+                            )
+                    }
+                    initialState is MainViewStage.MonitorDetail -> {
+                        (slideInHorizontally(springSpatial) { -it / 6 } + fadeIn(tween(200)))
+                            .togetherWith(
+                                slideOutHorizontally(tween(180)) { it / 4 } +
+                                    scaleOut(tween(160), targetScale = 0.96f) +
+                                    fadeOut(tween(140))
+                            )
+                    }
+                    targetState is MainViewStage.Sftp || targetState is MainViewStage.Monitor -> {
+                        (slideInVertically(springSpatial) { it / 10 } +
+                            scaleIn(springScale, initialScale = 0.96f) +
+                            fadeIn(tween(220)))
+                            .togetherWith(
+                                scaleOut(tween(160), targetScale = 0.98f) + fadeOut(tween(140))
+                            )
+                    }
+                    else -> {
+                        (scaleIn(springScale, initialScale = 0.97f) + fadeIn(tween(200)))
+                            .togetherWith(
+                                slideOutVertically(tween(170)) { it / 10 } + fadeOut(tween(140))
+                            )
+                    }
                 }
-            )
-        } else {
-            ServerMonitorScreen(
+            }
+        },
+        label = "m3_expressive_workspace_stage",
+        modifier = Modifier.fillMaxSize()
+    ) { currentStage ->
+        when (currentStage) {
+            is MainViewStage.MonitorDetail -> {
+                val host = monitorDetailHost
+                if (host != null) {
+                    ServerDetailScreen(
+                        host = host,
+                        viewModel = viewModel,
+                        onBack = onCloseMonitorDetail,
+                        onOpenSsh = { h ->
+                            viewModel.connectHost(h, forceNewTab = false)
+                            onOpenTerminalFullscreen()
+                        },
+                        onOpenSftp = { h ->
+                            viewModel.openSftpForHost(h)
+                            onOpenSftp()
+                        },
+                        onOpenSnippets = {
+                            viewModel.selectCategory(VaultCategory.SNIPPETS)
+                            onCloseMonitor()
+                        }
+                    )
+                }
+            }
+            MainViewStage.Monitor -> ServerMonitorScreen(
                 viewModel = viewModel,
                 onBack = onCloseMonitor,
                 onOpenHostDetail = onOpenMonitorDetail,
@@ -1272,39 +1394,33 @@ private fun MainBodyContent(
                     onOpenSftp()
                 }
             )
+            MainViewStage.Sftp -> SftpScreen(
+                viewModel = viewModel,
+                onBack = onCloseSftp,
+                onOpenTerminalWorkspace = onOpenTerminalFullscreen
+            )
+            is MainViewStage.Tab -> when (currentStage.destination) {
+                MainDestination.HOSTS -> VaultsScreen(
+                    viewModel = viewModel,
+                    isExpandedScreen = isExpandedScreen,
+                    onOpenDrawer = onOpenDrawer,
+                    onOpenTerminalWorkspace = onOpenTerminalFullscreen,
+                    onOpenSftpWorkspace = onOpenSftp,
+                    onOpenMonitor = onOpenMonitorFromHost
+                )
+                MainDestination.CONNECTIONS -> TerminalWorkspaceScreen(
+                    viewModel = viewModel,
+                    isFullscreen = isTerminalFullscreen,
+                    onEnterFullscreen = onOpenTerminalFullscreen,
+                    onExitFullscreen = onExitTerminalFullscreen,
+                    onOpenSftpWorkspace = onOpenSftp
+                )
+                MainDestination.SETTINGS -> SettingsScreen(
+                    viewModel = viewModel,
+                    deviceSupportsBiometric = deviceSupportsAuth
+                )
+            }
         }
-        return
-    }
-
-    if (isSftpOverlayOpen) {
-        SftpScreen(
-            viewModel = viewModel,
-            onBack = onCloseSftp,
-            onOpenTerminalWorkspace = onOpenTerminalFullscreen
-        )
-        return
-    }
-
-    when (destination) {
-        MainDestination.HOSTS -> VaultsScreen(
-            viewModel = viewModel,
-            isExpandedScreen = isExpandedScreen,
-            onOpenDrawer = onOpenDrawer,
-            onOpenTerminalWorkspace = onOpenTerminalFullscreen,
-            onOpenSftpWorkspace = onOpenSftp,
-            onOpenMonitor = onOpenMonitorFromHost
-        )
-        MainDestination.CONNECTIONS -> TerminalWorkspaceScreen(
-            viewModel = viewModel,
-            isFullscreen = isTerminalFullscreen,
-            onEnterFullscreen = onOpenTerminalFullscreen,
-            onExitFullscreen = onExitTerminalFullscreen,
-            onOpenSftpWorkspace = onOpenSftp
-        )
-        MainDestination.SETTINGS -> SettingsScreen(
-            viewModel = viewModel,
-            deviceSupportsBiometric = deviceSupportsAuth
-        )
     }
 }
 
@@ -1318,6 +1434,16 @@ private fun DestinationIcon(
     activeHostIconStyle: HostIconStyle
 ) {
     val extras = TermiVaultThemeExtras
+    val reducedMotion = rememberReducedMotion()
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected && !reducedMotion) 1.12f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "nav_icon_scale_${dest.route}"
+    )
+    Box(modifier = Modifier.scale(iconScale), contentAlignment = Alignment.Center) {
     when (dest) {
         MainDestination.HOSTS -> {
             Icon(
@@ -1421,57 +1547,5 @@ private fun DestinationIcon(
             )
         }
     }
-}
-
-/**
- * Clean safe/vault door glyph matching the signature Vaults icon.
- */
-@Composable
-fun VaultSafeIcon(
-    tint: Color,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val boxTop = h * 0.14f
-        val boxHeight = h * 0.68f
-        // Rounded safe body
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(w * 0.08f, boxTop),
-            size = Size(w * 0.84f, boxHeight),
-            cornerRadius = CornerRadius(w * 0.18f, w * 0.18f)
-        )
-        // Little safe feet
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.22f, boxTop + boxHeight),
-            end = Offset(w * 0.22f, h * 0.90f),
-            strokeWidth = w * 0.11f,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.78f, boxTop + boxHeight),
-            end = Offset(w * 0.78f, h * 0.90f),
-            strokeWidth = w * 0.11f,
-            cap = StrokeCap.Round
-        )
-        // Cutout vertical latch + combination dial in dark navy
-        val cutout = Color(0xFF1B1F32)
-        drawLine(
-            color = cutout,
-            start = Offset(w * 0.30f, boxTop + boxHeight * 0.28f),
-            end = Offset(w * 0.30f, boxTop + boxHeight * 0.72f),
-            strokeWidth = w * 0.09f,
-            cap = StrokeCap.Round
-        )
-        drawCircle(
-            color = cutout,
-            radius = w * 0.17f,
-            center = Offset(w * 0.60f, boxTop + boxHeight * 0.50f),
-            style = Stroke(width = w * 0.09f)
-        )
     }
 }
