@@ -8,8 +8,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -230,6 +232,117 @@ fun SparklineAreaChart(
             radius = 3.2.dp.toPx(),
             center = Offset(w, lastY)
         )
+    }
+}
+
+/**
+ * Clean ServerBox-style CPU history line chart with explicit 0%-100 Y-axis labels
+ * and crisp horizontal gridlines.
+ */
+@Composable
+fun LabeledCpuLineChart(
+    samples: List<Float>,
+    lineColor: Color,
+    height: Dp = 128.dp,
+    modifier: Modifier = Modifier
+) {
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+    val ticks = listOf("100", "80", "60", "40", "20", "0 %")
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .height(height)
+                .padding(end = 8.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.End
+        ) {
+            ticks.forEach { tick ->
+                Text(
+                    text = tick,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.sp,
+                    color = labelColor,
+                    maxLines = 1
+                )
+            }
+        }
+        Canvas(
+            modifier = Modifier
+                .weight(1f)
+                .height(height)
+        ) {
+            val w = size.width
+            val h = size.height
+            val padTop = 6.dp.toPx()
+            val padBottom = 6.dp.toPx()
+            val usableH = (h - padTop - padBottom).coerceAtLeast(1f)
+
+            for (step in 0..5) {
+                val y = padTop + usableH * (step / 5f)
+                drawLine(
+                    color = gridColor,
+                    start = Offset(0f, y),
+                    end = Offset(w, y),
+                    strokeWidth = 1f
+                )
+            }
+
+            if (samples.isEmpty()) return@Canvas
+            val pts = if (samples.size == 1) listOf(samples[0], samples[0]) else samples
+            val stepX = w / (pts.size - 1).coerceAtLeast(1)
+
+            val linePath = Path()
+            val fillPath = Path()
+            pts.forEachIndexed { idx, raw ->
+                val x = idx * stepX
+                val ratio = (raw / 100f).coerceIn(0f, 1f)
+                val y = padTop + usableH * (1f - ratio)
+                if (idx == 0) {
+                    linePath.moveTo(x, y)
+                    fillPath.moveTo(x, padTop + usableH)
+                    fillPath.lineTo(x, y)
+                } else {
+                    val prevX = (idx - 1) * stepX
+                    val prevY = padTop + usableH * (1f - (pts[idx - 1] / 100f).coerceIn(0f, 1f))
+                    val midX = (prevX + x) / 2f
+                    linePath.cubicTo(midX, prevY, midX, y, x, y)
+                    fillPath.cubicTo(midX, prevY, midX, y, x, y)
+                }
+            }
+            fillPath.lineTo(w, padTop + usableH)
+            fillPath.close()
+
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        lineColor.copy(alpha = 0.20f),
+                        lineColor.copy(alpha = 0.0f)
+                    ),
+                    startY = padTop,
+                    endY = padTop + usableH
+                )
+            )
+            drawPath(
+                path = linePath,
+                color = lineColor,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            )
+
+            val lastY = padTop + usableH * (1f - (pts.last() / 100f).coerceIn(0f, 1f))
+            drawCircle(
+                color = lineColor,
+                radius = 3.dp.toPx(),
+                center = Offset(w, lastY)
+            )
+        }
     }
 }
 

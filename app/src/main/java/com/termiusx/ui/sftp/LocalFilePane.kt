@@ -6,7 +6,9 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
@@ -99,6 +102,7 @@ private object StoragePromptGuard {
     var autoPromptedThisSession = false
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LocalFilePane(
     workspace: LocalWorkspaceManager,
@@ -261,6 +265,12 @@ fun LocalFilePane(
             override val selectedCount: Int get() = selectedPaths.size
             override val selectionMode: Boolean get() = selectionMode
             override fun onGoHome() = navigateTo(defaultRoot)
+            override fun onNavigateUp() {
+                val parent = currentDir.parentFile
+                if (parent != null && workspace.isWithinAllowedRoots(parent)) {
+                    navigateTo(parent)
+                }
+            }
             override fun onToggleSelectionMode() {
                 selectionMode = !selectionMode
                 if (!selectionMode) selectedPaths = emptySet()
@@ -294,15 +304,15 @@ fun LocalFilePane(
     }
 
     val borderColor = if (isActive) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = RoundedCornerShape(if (compact) 16.dp else 22.dp),
-        border = BorderStroke(if (isActive) 1.5.dp else 0.8.dp, borderColor),
+        color = MaterialTheme.colorScheme.background,
+        shape = if (compact) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp) else RoundedCornerShape(22.dp),
+        border = BorderStroke(if (isActive) 1.3.dp else 0.6.dp, borderColor),
         modifier = modifier.pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
@@ -315,23 +325,23 @@ fun LocalFilePane(
         }
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Pane Header (matching ServerBox LocalFilePage header)
+            // Pane Header (ServerBox minimal header in split mode: Icon + "Device" + Refresh + Overflow)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = 4.dp),
+                    .padding(start = if (compact) 10.dp else 12.dp, end = if (compact) 2.dp else 8.dp, top = 4.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Filled.Devices,
                     contentDescription = null,
-                    tint = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(if (compact) 17.dp else 20.dp)
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(if (compact) 19.dp else 20.dp)
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(7.dp))
                 Text(
                     text = "Device",
-                    style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
@@ -339,32 +349,44 @@ fun LocalFilePane(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                IconButton(onClick = { showHidden = !showHidden }) {
-                    Icon(
-                        imageVector = if (showHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                        contentDescription = if (showHidden) "Hide dotfiles" else "Show dotfiles",
-                        tint = if (showHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
+                if (compact) {
+                    IconButton(onClick = { reload() }) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Refresh device files",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                } else {
+                    IconButton(onClick = { showHidden = !showHidden }) {
+                        Icon(
+                            imageVector = if (showHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                            contentDescription = if (showHidden) "Hide dotfiles" else "Show dotfiles",
+                            tint = if (showHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(onClick = {
+                        showSearch = !showSearch
+                        if (!showSearch) searchQuery = ""
+                    }) {
+                        Icon(
+                            imageVector = if (showSearch) Icons.Filled.Close else Icons.Filled.Search,
+                            contentDescription = "Filter device files",
+                            tint = if (showSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
-                IconButton(onClick = {
-                    showSearch = !showSearch
-                    if (!showSearch) searchQuery = ""
-                }) {
-                    Icon(
-                        imageVector = if (showSearch) Icons.Filled.Close else Icons.Filled.Search,
-                        contentDescription = "Filter device files",
-                        tint = if (showSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+
                 Box {
                     IconButton(onClick = { showSortMenu = true }) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Sort,
-                            contentDescription = "Sort device files",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            imageVector = if (compact) Icons.Filled.MoreVert else Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = "Device options & sort",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(if (compact) 20.dp else 18.dp)
                         )
                     }
                     DropdownMenu(
@@ -372,6 +394,47 @@ fun LocalFilePane(
                         onDismissRequest = { showSortMenu = false },
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
+                        if (compact) {
+                            DropdownMenuItem(
+                                text = { Text(if (showHidden) "Hide dotfiles" else "Show dotfiles") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (showHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showHidden = !showHidden
+                                    showSortMenu = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (showSearch) "Hide filter bar" else "Search / Filter") },
+                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                onClick = {
+                                    showSearch = !showSearch
+                                    if (!showSearch) searchQuery = ""
+                                    showSortMenu = false
+                                }
+                            )
+                            if (roots.size > 1) {
+                                HorizontalDivider()
+                                roots.forEach { (label, rootFile) ->
+                                    DropdownMenuItem(
+                                        text = { Text("Open $label") },
+                                        leadingIcon = { Icon(Icons.Filled.Storage, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                        trailingIcon = if (currentDir.absolutePath == rootFile.absolutePath) {
+                                            { Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                        } else null,
+                                        onClick = {
+                                            navigateTo(rootFile)
+                                            showSortMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                            HorizontalDivider()
+                        }
                         SftpSortMode.entries.forEach { mode ->
                             DropdownMenuItem(
                                 text = { Text("Sort by ${mode.label}") },
@@ -450,13 +513,13 @@ fun LocalFilePane(
                 }
             }
 
-            // Quick Storage Roots Chips
-            if (roots.size > 1) {
+            // Quick Storage Roots Chips (shown in spacious single/tablet mode; in compact split mode tucked in ⋮ menu)
+            if (roots.size > 1 && !compact) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 2.dp),
+                        .padding(horizontal = 10.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     roots.forEach { (label, rootFile) ->
@@ -562,40 +625,77 @@ fun LocalFilePane(
                 )
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 92.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    contentPadding = if (compact) {
+                        PaddingValues(top = 2.dp, bottom = 92.dp)
+                    } else {
+                        PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 92.dp)
+                    },
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 3.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     if (canGoParent) {
                         item(key = "__parent_up__") {
-                            Surface(
-                                onClick = {
-                                    onActivate()
-                                    currentDir.parentFile?.let { navigateTo(it) }
-                                },
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 8.dp else 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            if (compact) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .combinedClickable(
+                                                onClick = {
+                                                    onActivate()
+                                                    currentDir.parentFile?.let { navigateTo(it) }
+                                                }
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Parent folder",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "..",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f))
+                                }
+                            } else {
+                                Surface(
+                                    onClick = {
+                                        onActivate()
+                                        currentDir.parentFile?.let { navigateTo(it) }
+                                    },
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = RoundedCornerShape(14.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "Parent folder",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "..",
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Parent folder",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "..",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -765,6 +865,7 @@ fun LocalFilePane(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LocalFileRow(
     item: LocalFileItem,
@@ -786,6 +887,125 @@ private fun LocalFileRow(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val (icon, tint) = rememberVisualFileIcon(item.name, item.isDirectory)
+    val rowMeta = buildString {
+        append(formatShortTimestamp(item.modifiedEpochMs))
+        if (!item.isDirectory) {
+            append("  ")
+            append(formatByteCount(item.sizeBytes))
+        }
+    }
+
+    val contextMenu: @Composable () -> Unit = {
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            if (canUpload) {
+                DropdownMenuItem(
+                    text = { Text("Upload to Remote") },
+                    leadingIcon = { Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                    onClick = { menuExpanded = false; onUpload() }
+                )
+            }
+            if (!item.isDirectory) {
+                DropdownMenuItem(
+                    text = { Text("Edit Text") },
+                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                    onClick = { menuExpanded = false; onEdit() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Open With…") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
+                    onClick = { menuExpanded = false; onOpenExternal() }
+                )
+                DropdownMenuItem(
+                    text = { Text("Share") },
+                    leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                    onClick = { menuExpanded = false; onShare() }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Duplicate") },
+                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                onClick = { menuExpanded = false; onDuplicate() }
+            )
+            DropdownMenuItem(
+                text = { Text("Copy Path") },
+                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                onClick = { menuExpanded = false; onCopyPath() }
+            )
+            DropdownMenuItem(
+                text = { Text("Rename") },
+                leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
+                onClick = { menuExpanded = false; onRename() }
+            )
+            DropdownMenuItem(
+                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                onClick = { menuExpanded = false; onDelete() }
+            )
+        }
+    }
+
+    if (compact) {
+        // ServerBox-style flat hairline-divided row with 2-line wrapping title & long-press menu
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+                            else MaterialTheme.colorScheme.background
+                        )
+                        .combinedClickable(
+                            onClick = onTap,
+                            onLongClick = { menuExpanded = true }
+                        )
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (selectionMode) {
+                        Checkbox(checked = isSelected, onCheckedChange = { onTap() })
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (item.isDirectory) MaterialTheme.colorScheme.primary else tint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = item.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 14.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = rowMeta,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f))
+            }
+            contextMenu()
+        }
+        return
+    }
 
     Surface(
         onClick = onTap,
@@ -795,7 +1015,7 @@ private fun LocalFileRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 7.dp else 9.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (selectionMode) {
@@ -804,7 +1024,7 @@ private fun LocalFileRow(
             }
             Box(
                 modifier = Modifier
-                    .size(if (compact) 32.dp else 38.dp)
+                    .size(38.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(tint.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
@@ -813,28 +1033,21 @@ private fun LocalFileRow(
                     imageVector = icon,
                     contentDescription = null,
                     tint = tint,
-                    modifier = Modifier.size(if (compact) 18.dp else 20.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.name,
-                    style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val meta = buildString {
-                    append(formatShortTimestamp(item.modifiedEpochMs))
-                    if (!item.isDirectory) {
-                        append(" • ")
-                        append(formatByteCount(item.sizeBytes))
-                    }
-                }
                 Text(
-                    text = meta,
+                    text = rowMeta,
                     fontFamily = JetBrainsMonoFamily,
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,
@@ -844,7 +1057,7 @@ private fun LocalFileRow(
                 )
             }
             if (!selectionMode) {
-                if (canUpload && !compact) {
+                if (canUpload) {
                     IconButton(onClick = onUpload) {
                         Icon(
                             imageVector = Icons.Filled.CloudUpload,
@@ -863,56 +1076,7 @@ private fun LocalFileRow(
                             modifier = Modifier.size(19.dp)
                         )
                     }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ) {
-                        if (canUpload) {
-                            DropdownMenuItem(
-                                text = { Text("Upload to Remote") },
-                                leadingIcon = { Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                onClick = { menuExpanded = false; onUpload() }
-                            )
-                        }
-                        if (!item.isDirectory) {
-                            DropdownMenuItem(
-                                text = { Text("Edit Text") },
-                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                                onClick = { menuExpanded = false; onEdit() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Open With…") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
-                                onClick = { menuExpanded = false; onOpenExternal() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Share") },
-                                leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                                onClick = { menuExpanded = false; onShare() }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Duplicate") },
-                            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
-                            onClick = { menuExpanded = false; onDuplicate() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Copy Path") },
-                            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
-                            onClick = { menuExpanded = false; onCopyPath() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Rename") },
-                            leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
-                            onClick = { menuExpanded = false; onRename() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                            onClick = { menuExpanded = false; onDelete() }
-                        )
-                    }
+                    contextMenu()
                 }
             }
         }

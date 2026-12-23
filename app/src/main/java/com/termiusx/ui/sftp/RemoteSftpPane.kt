@@ -2,7 +2,9 @@ package com.termiusx.ui.sftp
 
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -103,6 +105,7 @@ import com.termiusx.ui.theme.TermiVaultThemeExtras
 import kotlinx.coroutines.launch
 import java.io.File
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RemoteSftpPane(
     viewModel: TermiVaultViewModel,
@@ -157,6 +160,12 @@ fun RemoteSftpPane(
             override val selectedCount: Int get() = selectedPaths.size
             override val selectionMode: Boolean get() = selectionMode
             override fun onGoHome() = viewModel.sessionManager.sftpGoHome(activeTab.id)
+            override fun onNavigateUp() {
+                if (activeTab.currentPath != "/") {
+                    val parent = activeTab.currentPath.trimEnd('/').substringBeforeLast('/', "").ifEmpty { "/" }
+                    viewModel.sessionManager.navigateSftp(activeTab.id, parent)
+                }
+            }
             override fun onToggleSelectionMode() {
                 selectionMode = !selectionMode
                 if (!selectionMode) selectedPaths = emptySet()
@@ -191,15 +200,15 @@ fun RemoteSftpPane(
     }
 
     val borderColor = if (isActive) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = RoundedCornerShape(if (compact) 16.dp else 22.dp),
-        border = BorderStroke(if (isActive) 1.5.dp else 0.8.dp, borderColor),
+        color = MaterialTheme.colorScheme.background,
+        shape = if (compact) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp) else RoundedCornerShape(22.dp),
+        border = BorderStroke(if (isActive) 1.3.dp else 0.6.dp, borderColor),
         modifier = modifier.pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
@@ -210,7 +219,6 @@ fun RemoteSftpPane(
         }
     ) {
         if (activeTab == null) {
-            // Ported from ServerBox _FileServerSelector: quick-pick host cards right inside the Remote pane
             RemoteHostSelectorGrid(
                 sshHosts = sshHosts,
                 onSelectHost = { viewModel.openSftpForHost(it) },
@@ -218,23 +226,23 @@ fun RemoteSftpPane(
             )
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Pane Header
+                // Pane Header (ServerBox minimal header in split mode: Cloud + Host Label + Overflow)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = 4.dp),
+                        .padding(start = if (compact) 10.dp else 12.dp, end = if (compact) 2.dp else 8.dp, top = 4.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Cloud,
                         contentDescription = null,
-                        tint = if (isActive) extras.statusSftp else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(if (compact) 17.dp else 20.dp)
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(if (compact) 19.dp else 20.dp)
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(7.dp))
                     Text(
                         text = activeTab.hostLabel,
-                        style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -242,48 +250,50 @@ fun RemoteSftpPane(
                         modifier = Modifier.weight(1f)
                     )
 
-                    if (activeTab.canUseSudo) {
+                    if (!compact) {
+                        if (activeTab.canUseSudo) {
+                            IconButton(onClick = {
+                                if (activeTab.sudoEnabled) viewModel.sessionManager.disableSftpSudo(activeTab.id)
+                                else viewModel.sessionManager.requestSftpSudoPrompt(activeTab.id)
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Security,
+                                    contentDescription = if (activeTab.sudoEnabled) "Disable sudo mode" else "Enable sudo mode",
+                                    tint = if (activeTab.sudoEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        IconButton(onClick = { viewModel.sessionManager.toggleSftpHidden(activeTab.id) }) {
+                            Icon(
+                                imageVector = if (activeTab.showHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                contentDescription = if (activeTab.showHidden) "Hide dotfiles" else "Show dotfiles",
+                                tint = if (activeTab.showHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
                         IconButton(onClick = {
-                            if (activeTab.sudoEnabled) viewModel.sessionManager.disableSftpSudo(activeTab.id)
-                            else viewModel.sessionManager.requestSftpSudoPrompt(activeTab.id)
+                            showSearch = !showSearch
+                            if (!showSearch) searchQuery = ""
                         }) {
                             Icon(
-                                imageVector = Icons.Filled.Security,
-                                contentDescription = if (activeTab.sudoEnabled) "Disable sudo mode" else "Enable sudo mode",
-                                tint = if (activeTab.sudoEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                imageVector = if (showSearch) Icons.Filled.Close else Icons.Filled.Search,
+                                contentDescription = "Filter remote files",
+                                tint = if (showSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
 
-                    IconButton(onClick = { viewModel.sessionManager.toggleSftpHidden(activeTab.id) }) {
-                        Icon(
-                            imageVector = if (activeTab.showHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                            contentDescription = if (activeTab.showHidden) "Hide dotfiles" else "Show dotfiles",
-                            tint = if (activeTab.showHidden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    IconButton(onClick = {
-                        showSearch = !showSearch
-                        if (!showSearch) searchQuery = ""
-                    }) {
-                        Icon(
-                            imageVector = if (showSearch) Icons.Filled.Close else Icons.Filled.Search,
-                            contentDescription = "Filter remote files",
-                            tint = if (showSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
                     Box {
                         IconButton(onClick = { showSortMenu = true }) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Sort,
-                                contentDescription = "Sort remote files",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
+                                imageVector = if (compact) Icons.Filled.MoreVert else Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = "Remote options & sort",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(if (compact) 20.dp else 18.dp)
                             )
                         }
                         DropdownMenu(
@@ -291,6 +301,48 @@ fun RemoteSftpPane(
                             onDismissRequest = { showSortMenu = false },
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
+                            if (compact) {
+                                if (activeTab.canUseSudo) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (activeTab.sudoEnabled) "Disable Sudo Mode" else "Enable Sudo Mode") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.Security,
+                                                contentDescription = null,
+                                                tint = if (activeTab.sudoEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        },
+                                        onClick = {
+                                            showSortMenu = false
+                                            if (activeTab.sudoEnabled) viewModel.sessionManager.disableSftpSudo(activeTab.id)
+                                            else viewModel.sessionManager.requestSftpSudoPrompt(activeTab.id)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(if (activeTab.showHidden) "Hide dotfiles" else "Show dotfiles") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (activeTab.showHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        viewModel.sessionManager.toggleSftpHidden(activeTab.id)
+                                        showSortMenu = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (showSearch) "Hide filter bar" else "Search / Filter") },
+                                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                    onClick = {
+                                        showSearch = !showSearch
+                                        if (!showSearch) searchQuery = ""
+                                        showSortMenu = false
+                                    }
+                                )
+                                HorizontalDivider()
+                            }
                             SftpSortMode.entries.forEach { mode ->
                                 DropdownMenuItem(
                                     text = { Text("Sort by ${mode.label}") },
@@ -416,41 +468,79 @@ fun RemoteSftpPane(
                     else -> {
                         val canGoParent = activeTab.currentPath != "/"
                         LazyColumn(
-                            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 92.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            contentPadding = if (compact) {
+                                PaddingValues(top = 2.dp, bottom = 92.dp)
+                            } else {
+                                PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 92.dp)
+                            },
+                            verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 3.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             if (canGoParent) {
                                 item(key = "__remote_parent_up__") {
-                                    Surface(
-                                        onClick = {
-                                            onActivate()
-                                            val parent = activeTab.currentPath.trimEnd('/').substringBeforeLast('/', "").ifEmpty { "/" }
-                                            viewModel.sessionManager.navigateSftp(activeTab.id, parent)
-                                        },
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
-                                        shape = RoundedCornerShape(14.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 8.dp else 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    if (compact) {
+                                        Column {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .combinedClickable(
+                                                        onClick = {
+                                                            onActivate()
+                                                            val parent = activeTab.currentPath.trimEnd('/').substringBeforeLast('/', "").ifEmpty { "/" }
+                                                            viewModel.sessionManager.navigateSftp(activeTab.id, parent)
+                                                        }
+                                                    )
+                                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                    contentDescription = "Parent remote folder",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = "..",
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f))
+                                        }
+                                    } else {
+                                        Surface(
+                                            onClick = {
+                                                onActivate()
+                                                val parent = activeTab.currentPath.trimEnd('/').substringBeforeLast('/', "").ifEmpty { "/" }
+                                                viewModel.sessionManager.navigateSftp(activeTab.id, parent)
+                                            },
+                                            color = MaterialTheme.colorScheme.surfaceContainer,
+                                            shape = RoundedCornerShape(14.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                                contentDescription = "Parent remote folder",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                text = "..",
-                                                fontFamily = JetBrainsMonoFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                    contentDescription = "Parent remote folder",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = "..",
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -807,6 +897,7 @@ private fun RemoteHostSelectorGrid(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RemoteFileRow(
     item: SftpFileItem,
@@ -833,6 +924,165 @@ private fun RemoteFileRow(
     val (fileIcon, fileTint) = rememberVisualFileIcon(item.name, item.isDirectory, item.isSymlink)
     val canExtract = !item.isDirectory && SftpArchiveHelper.canDecompress(item.name)
 
+    val displayName = if (item.isSymlink && !item.symlinkTarget.isNullOrBlank()) {
+        "${item.name} -> ${item.symlinkTarget}"
+    } else {
+        item.name
+    }
+
+    val compactMeta = buildString {
+        if (item.modifiedEpochSec > 0L) {
+            append(formatShortTimestamp(item.modifiedEpochSec * 1000L))
+        }
+        if (!item.isDirectory) {
+            if (isNotEmpty()) append("  ")
+            append(formatByteCount(item.sizeBytes))
+        } else if (isEmpty()) {
+            append("Folder")
+        }
+    }
+
+    val fullMeta = buildString {
+        append(item.permissionsString)
+        append(" • ")
+        append(if (item.isDirectory) "Folder" else formatByteCount(item.sizeBytes))
+        if (item.modifiedEpochSec > 0L) {
+            append(" • ")
+            append(formatShortTimestamp(item.modifiedEpochSec * 1000L))
+        }
+    }
+
+    val contextMenu: @Composable () -> Unit = {
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            if (!item.isDirectory) {
+                DropdownMenuItem(
+                    text = { Text("Preview / Edit Text") },
+                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                    onClick = { menuExpanded = false; onEditText() }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Download to Device") },
+                leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                onClick = { menuExpanded = false; onDownloadToLocal() }
+            )
+            if (canExtract) {
+                DropdownMenuItem(
+                    text = { Text("Extract Archive") },
+                    leadingIcon = { Icon(Icons.Filled.FolderZip, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary) },
+                    onClick = { menuExpanded = false; onDecompress() }
+                )
+            }
+            if (!item.isDirectory) {
+                DropdownMenuItem(
+                    text = { Text("Share File") },
+                    leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                    onClick = { menuExpanded = false; onShare() }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Duplicate") },
+                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                onClick = { menuExpanded = false; onDuplicate() }
+            )
+            if (canCopyToOtherTab) {
+                DropdownMenuItem(
+                    text = { Text("Copy to Another Host") },
+                    leadingIcon = { Icon(Icons.Filled.DriveFileMove, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                    onClick = { menuExpanded = false; onCopyToOtherTab() }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Properties") },
+                leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                onClick = { menuExpanded = false; onProperties() }
+            )
+            DropdownMenuItem(
+                text = { Text("Copy Full Path") },
+                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                onClick = { menuExpanded = false; onCopyPath() }
+            )
+            DropdownMenuItem(
+                text = { Text("Permissions (chmod)") },
+                leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                onClick = { menuExpanded = false; onChmod() }
+            )
+            DropdownMenuItem(
+                text = { Text("Rename") },
+                leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
+                onClick = { menuExpanded = false; onRename() }
+            )
+            DropdownMenuItem(
+                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                onClick = { menuExpanded = false; onDelete() }
+            )
+        }
+    }
+
+    if (compact) {
+        // ServerBox-style flat hairline-divided row with 2-line wrapping title & long-press menu
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+                            else MaterialTheme.colorScheme.background
+                        )
+                        .combinedClickable(
+                            onClick = onTap,
+                            onLongClick = { menuExpanded = true }
+                        )
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (selectionMode) {
+                        Checkbox(checked = isSelected, onCheckedChange = { onTap() })
+                    } else {
+                        Icon(
+                            imageVector = fileIcon,
+                            contentDescription = null,
+                            tint = if (item.isDirectory) MaterialTheme.colorScheme.primary else fileTint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 14.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = compactMeta,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f))
+            }
+            contextMenu()
+        }
+        return
+    }
+
     Surface(
         onClick = onTap,
         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceContainer,
@@ -841,7 +1091,7 @@ private fun RemoteFileRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 7.dp else 9.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (selectionMode) {
@@ -850,7 +1100,7 @@ private fun RemoteFileRow(
             }
             Box(
                 modifier = Modifier
-                    .size(if (compact) 32.dp else 38.dp)
+                    .size(38.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(fileTint.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
@@ -859,32 +1109,21 @@ private fun RemoteFileRow(
                     imageVector = fileIcon,
                     contentDescription = null,
                     tint = fileTint,
-                    modifier = Modifier.size(if (compact) 18.dp else 20.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (item.isSymlink && !item.symlinkTarget.isNullOrBlank()) "${item.name} -> ${item.symlinkTarget}" else item.name,
-                    style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleSmall,
+                    text = displayName,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val meta = buildString {
-                    if (!compact) {
-                        append(item.permissionsString)
-                        append(" • ")
-                    }
-                    append(if (item.isDirectory) "Folder" else formatByteCount(item.sizeBytes))
-                    if (item.modifiedEpochSec > 0L) {
-                        append(" • ")
-                        append(formatShortTimestamp(item.modifiedEpochSec * 1000L))
-                    }
-                }
                 Text(
-                    text = meta,
+                    text = fullMeta,
                     fontFamily = JetBrainsMonoFamily,
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,
@@ -894,7 +1133,7 @@ private fun RemoteFileRow(
                 )
             }
             if (!selectionMode) {
-                if (!item.isDirectory && !compact) {
+                if (!item.isDirectory) {
                     IconButton(onClick = onDownloadToLocal) {
                         Icon(
                             imageVector = Icons.Filled.Download,
@@ -913,75 +1152,7 @@ private fun RemoteFileRow(
                             modifier = Modifier.size(19.dp)
                         )
                     }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ) {
-                        if (!item.isDirectory) {
-                            DropdownMenuItem(
-                                text = { Text("Preview / Edit Text") },
-                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                onClick = { menuExpanded = false; onEditText() }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Download to Device") },
-                            leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                            onClick = { menuExpanded = false; onDownloadToLocal() }
-                        )
-                        if (canExtract) {
-                            DropdownMenuItem(
-                                text = { Text("Extract Archive") },
-                                leadingIcon = { Icon(Icons.Filled.FolderZip, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary) },
-                                onClick = { menuExpanded = false; onDecompress() }
-                            )
-                        }
-                        if (!item.isDirectory) {
-                            DropdownMenuItem(
-                                text = { Text("Share File") },
-                                leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                                onClick = { menuExpanded = false; onShare() }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Duplicate") },
-                            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
-                            onClick = { menuExpanded = false; onDuplicate() }
-                        )
-                        if (canCopyToOtherTab) {
-                            DropdownMenuItem(
-                                text = { Text("Copy to Another Host") },
-                                leadingIcon = { Icon(Icons.Filled.DriveFileMove, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                onClick = { menuExpanded = false; onCopyToOtherTab() }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Properties") },
-                            leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
-                            onClick = { menuExpanded = false; onProperties() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Copy Full Path") },
-                            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
-                            onClick = { menuExpanded = false; onCopyPath() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Permissions (chmod)") },
-                            leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
-                            onClick = { menuExpanded = false; onChmod() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Rename") },
-                            leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, contentDescription = null) },
-                            onClick = { menuExpanded = false; onRename() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                            onClick = { menuExpanded = false; onDelete() }
-                        )
-                    }
+                    contextMenu()
                 }
             }
         }

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
@@ -104,6 +105,7 @@ interface ActivePaneActions {
     val selectedCount: Int
     val selectionMode: Boolean
     fun onGoHome()
+    fun onNavigateUp()
     fun onToggleSelectionMode()
     fun onSelectAll()
     fun onClearSelection()
@@ -248,6 +250,76 @@ fun EditablePathBar(
     var draftPath by remember(currentPath) { mutableStateOf(currentPath) }
     var historyMenuOpen by remember { mutableStateOf(false) }
 
+    if (compact) {
+        // ServerBox-style compact capsule path bar: [ 📁  /path/here  → ]
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            shape = RoundedCornerShape(14.dp),
+            border = if (sudoActive) {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f))
+            } else {
+                BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f))
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .padding(start = 10.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Folder,
+                    contentDescription = null,
+                    tint = if (sudoActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(Modifier.width(7.dp))
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        BasicTextField(
+                            value = draftPath,
+                            onValueChange = { draftPath = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 12.sp
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(
+                                onGo = {
+                                    if (draftPath.isNotBlank()) onNavigatePath(draftPath.trim())
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        if (draftPath.isNotBlank()) onNavigatePath(draftPath.trim())
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = "Go to path",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+        }
+        return
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(14.dp),
@@ -258,7 +330,7 @@ fun EditablePathBar(
         },
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 4.dp)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
         Row(
             modifier = Modifier
@@ -458,16 +530,16 @@ fun SharedSftpBottomToolbar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
             shape = CircleShape,
             tonalElevation = 6.dp,
-            shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-            modifier = Modifier.widthIn(max = 460.dp)
+            shadowElevation = 10.dp,
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = Modifier.widthIn(max = 440.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -484,7 +556,8 @@ fun SharedSftpBottomToolbar(
                     Icon(
                         imageVector = if (selecting) Icons.Filled.Close else Icons.Filled.Home,
                         contentDescription = if (selecting) "Cancel selection" else "Go home",
-                        tint = if (bound) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline
+                        tint = if (bound) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
@@ -509,27 +582,46 @@ fun SharedSftpBottomToolbar(
                             contentDescription = if (selecting) "Select all" else "Select items",
                             tint = if (selecting) MaterialTheme.colorScheme.primary
                             else if (bound) MaterialTheme.colorScheme.onSurface
-                            else MaterialTheme.colorScheme.outline
+                            else MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }
 
+                // When items are selected: cross-pane Transfer (Upload → / Download ←).
+                // Otherwise: quick Up / Parent directory navigation (matching ServerBox).
                 IconButton(
-                    onClick = { actions?.onTransferSelected() },
-                    enabled = transferEnabled
+                    onClick = {
+                        if (selectedCount > 0) {
+                            if (transferEnabled) actions?.onTransferSelected()
+                        } else {
+                            actions?.onNavigateUp()
+                        }
+                    },
+                    enabled = if (selectedCount > 0) transferEnabled else bound
                 ) {
+                    val arrowIcon = if (selectedCount > 0) {
+                        if (activeSide == FilePaneSide.LOCAL) Icons.AutoMirrored.Filled.ArrowForward
+                        else Icons.AutoMirrored.Filled.ArrowBack
+                    } else {
+                        Icons.AutoMirrored.Filled.ArrowBack
+                    }
+                    val arrowDesc = when {
+                        selectedCount > 0 && activeSide == FilePaneSide.LOCAL -> "Upload selected to remote"
+                        selectedCount > 0 -> "Download selected to device"
+                        else -> "Go to parent folder"
+                    }
+                    val arrowTint = when {
+                        selectedCount > 0 && transferEnabled -> MaterialTheme.colorScheme.primary
+                        selectedCount > 0 -> MaterialTheme.colorScheme.outline
+                        bound -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.outline
+                    }
                     Icon(
-                        imageVector = if (activeSide == FilePaneSide.LOCAL) {
-                            Icons.AutoMirrored.Filled.ArrowForward
-                        } else {
-                            Icons.AutoMirrored.Filled.ArrowBack
-                        },
-                        contentDescription = if (activeSide == FilePaneSide.LOCAL) {
-                            "Upload selected to remote"
-                        } else {
-                            "Download selected to local"
-                        },
-                        tint = if (transferEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                        imageVector = arrowIcon,
+                        contentDescription = arrowDesc,
+                        tint = arrowTint,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
@@ -540,7 +632,8 @@ fun SharedSftpBottomToolbar(
                     Icon(
                         imageVector = Icons.Filled.Add,
                         contentDescription = "New file or folder",
-                        tint = if (bound && !selecting) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline
+                        tint = if (bound && !selecting) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
 
@@ -551,7 +644,8 @@ fun SharedSftpBottomToolbar(
                     Icon(
                         imageVector = Icons.Filled.DeleteOutline,
                         contentDescription = "Delete selected",
-                        tint = if (bound && selectedCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline
+                        tint = if (bound && selectedCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
@@ -562,7 +656,8 @@ fun SharedSftpBottomToolbar(
                     Icon(
                         imageVector = Icons.Filled.Refresh,
                         contentDescription = "Refresh pane",
-                        tint = if (bound) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline
+                        tint = if (bound) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }

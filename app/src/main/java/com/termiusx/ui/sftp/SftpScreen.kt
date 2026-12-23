@@ -2,6 +2,7 @@ package com.termiusx.ui.sftp
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,19 +21,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,6 +63,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun SftpScreen(
     viewModel: TermiVaultViewModel,
+    onBack: (() -> Unit)? = null,
     onOpenTerminalWorkspace: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
@@ -71,7 +76,9 @@ fun SftpScreen(
     val hosts by viewModel.hosts.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
 
-    val sshHosts = remember(hosts) { hosts.filter { it.protocol == ConnectionProtocol.SSH.name } }
+    val sshHosts = remember(hosts) {
+        hosts.filter { it.protocol == ConnectionProtocol.SSH.name || it.protocol == ConnectionProtocol.RESILIENT_SSH.name }
+    }
     val activeTab = remember(tabs, activeTabId) { tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull() }
     val localWorkspace = viewModel.sessionManager.localWorkspace
 
@@ -85,6 +92,7 @@ fun SftpScreen(
 
     var showHostPicker by remember { mutableStateOf(false) }
     var showTransfersSheet by remember { mutableStateOf(false) }
+    var showLayoutMenu by remember { mutableStateOf(false) }
     var createChooserSide by remember { mutableStateOf<FilePaneSide?>(null) }
 
     Column(
@@ -92,209 +100,258 @@ fun SftpScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Top Server Tabs + Transfers Mission Trigger
+        // ServerBox-style Single Sleek Top Session Bar:
+        // [Back] [+] | (×) Altare CZ / ● Connected | [Transfers] [Layout/Link]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .background(MaterialTheme.colorScheme.background)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (onBack != null) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("btn_sftp_back")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+
             IconButton(
                 onClick = { showHostPicker = true },
                 modifier = Modifier.testTag("btn_new_sftp_tab")
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Add,
+                    imageVector = Icons.Filled.AddCircle,
                     contentDescription = "New SFTP connection",
-                    tint = MaterialTheme.colorScheme.primary
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
                 )
             }
+
+            VerticalDivider(
+                modifier = Modifier
+                    .height(22.dp)
+                    .padding(horizontal = 2.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            )
 
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                tabs.forEach { tab ->
-                    val selected = tab.id == activeTab?.id
-                    Surface(
-                        onClick = {
-                            viewModel.sessionManager.selectSftpTab(tab.id)
-                            activeSide = FilePaneSide.REMOTE
-                        },
-                        color = if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = CircleShape,
-                        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)) else null
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                if (tabs.isEmpty()) {
+                    Text(
+                        text = "Dual-Pane Files",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                } else {
+                    tabs.forEach { tab ->
+                        val selected = tab.id == activeTab?.id
+                        val statusColor = when {
+                            tab.errorMessage != null -> MaterialTheme.colorScheme.error
+                            tab.isLoading -> extras.statusConnecting
+                            else -> extras.statusConnected
+                        }
+                        val statusLabel = when {
+                            tab.errorMessage != null -> "Error"
+                            tab.isLoading -> "Connecting…"
+                            else -> "Connected"
+                        }
+
+                        Surface(
+                            onClick = {
+                                viewModel.sessionManager.selectSftpTab(tab.id)
+                                activeSide = FilePaneSide.REMOTE
+                            },
+                            color = if (selected) MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.85f)
+                            else MaterialTheme.colorScheme.background,
+                            shape = RoundedCornerShape(14.dp),
+                            border = if (selected) BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)) else null
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            tab.errorMessage != null -> MaterialTheme.colorScheme.error
-                                            tab.isLoading -> extras.statusConnecting
-                                            else -> extras.statusSftp
-                                        }
-                                    )
-                            )
-                            Text(
-                                text = tab.hostLabel,
-                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            IconButton(
-                                onClick = { viewModel.sessionManager.closeSftpTab(tab.id) }
+                            Row(
+                                modifier = Modifier.padding(start = 2.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Close SFTP tab",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                                // 48dp accessible touch target wrapping a clean circular × badge
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .clickable { viewModel.sessionManager.closeSftpTab(tab.id) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.onSurface),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Close ${tab.hostLabel}",
+                                            tint = MaterialTheme.colorScheme.background,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        text = tab.hostLabel,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(statusColor)
+                                        )
+                                        Text(
+                                            text = statusLabel,
+                                            color = statusColor,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
+            VerticalDivider(
+                modifier = Modifier
+                    .height(22.dp)
+                    .padding(horizontal = 2.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            )
+
             val inFlightCount = transfers.count { it.state == TransferState.IN_PROGRESS }
-            IconButton(
-                onClick = { showTransfersSheet = true },
-                modifier = Modifier.testTag("btn_sftp_transfers")
-            ) {
-                BadgedBox(
-                    badge = {
-                        if (inFlightCount > 0) {
-                            Badge(
-                                containerColor = extras.statusSftp,
-                                contentColor = MaterialTheme.colorScheme.surface
-                            ) {
-                                Text("$inFlightCount", fontSize = 10.sp)
+            if (transfers.isNotEmpty() || inFlightCount > 0) {
+                IconButton(
+                    onClick = { showTransfersSheet = true },
+                    modifier = Modifier.testTag("btn_sftp_transfers")
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (inFlightCount > 0) {
+                                Badge(
+                                    containerColor = extras.statusSftp,
+                                    contentColor = MaterialTheme.colorScheme.surface
+                                ) {
+                                    Text("$inFlightCount", fontSize = 10.sp)
+                                }
                             }
                         }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SwapVert,
+                            contentDescription = "SFTP Transfers",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
+                }
+            }
+
+            Box {
+                IconButton(
+                    onClick = { showLayoutMenu = true },
+                    modifier = Modifier.testTag("btn_sftp_layout_mode")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.SwapVert,
-                        contentDescription = "SFTP Transfers",
-                        tint = if (transfers.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        imageVector = Icons.Filled.Link,
+                        contentDescription = "Pane view & transfers",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showLayoutMenu,
+                    onDismissRequest = { showLayoutMenu = false },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    CompactPaneView.entries.forEach { mode ->
+                        val isCurrent = compactView == mode
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = when (mode) {
+                                        CompactPaneView.SPLIT -> "Split Dual-Pane"
+                                        CompactPaneView.LOCAL -> "Device Only"
+                                        CompactPaneView.REMOTE -> "Remote Only"
+                                    },
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            onClick = {
+                                compactView = mode
+                                when (mode) {
+                                    CompactPaneView.LOCAL -> activeSide = FilePaneSide.LOCAL
+                                    CompactPaneView.REMOTE -> activeSide = FilePaneSide.REMOTE
+                                    CompactPaneView.SPLIT -> Unit
+                                }
+                                showLayoutMenu = false
+                            }
+                        )
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Transfer Queue (${transfers.size})") },
+                        leadingIcon = { Icon(Icons.Filled.SwapVert, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        onClick = {
+                            showLayoutMenu = false
+                            showTransfersSheet = true
+                        }
                     )
                 }
             }
         }
 
-        // Responsive Dual-Pane Workspace + Shared Floating Bottom Toolbar
+        // Edge-to-Edge Dual-Pane Workspace + Floating Bottom Action Pill Dock
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val isNarrow = maxWidth < 720.dp
             val useSplit = !isNarrow || compactView == CompactPaneView.SPLIT
             val compactPane = isNarrow && compactView == CompactPaneView.SPLIT
 
-            Column(modifier = Modifier.fillMaxSize()) {
-                if (isNarrow) {
-                    // Compact Pane Switcher (Remote | Local | Split)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = if (compactPane) 0.dp else 8.dp, vertical = 2.dp)
+            ) {
+                if (useSplit) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(if (compactPane) 0.dp else 8.dp)
                     ) {
-                        CompactPaneView.entries.forEach { mode ->
-                            val selected = compactView == mode
-                            Surface(
-                                onClick = {
-                                    compactView = mode
-                                    when (mode) {
-                                        CompactPaneView.LOCAL -> activeSide = FilePaneSide.LOCAL
-                                        CompactPaneView.REMOTE -> activeSide = FilePaneSide.REMOTE
-                                        CompactPaneView.SPLIT -> Unit
-                                    }
-                                },
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                                shape = CircleShape,
-                                modifier = Modifier.minimumInteractiveComponentSize()
-                            ) {
-                                Text(
-                                    text = mode.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = if (compactPane) 6.dp else 10.dp, vertical = 4.dp)
-                ) {
-                    if (useSplit) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.spacedBy(if (compactPane) 6.dp else 10.dp)
-                        ) {
-                            LocalFilePane(
-                                workspace = localWorkspace,
-                                currentDir = localDir,
-                                onDirChange = { localDir = it },
-                                refreshSignal = localRefreshTick + localManualTick,
-                                foldersFirst = prefs.sftpShowFoldersFirst,
-                                onToggleFoldersFirst = { viewModel.setSftpShowFoldersFirst(it) },
-                                hasActiveRemoteTarget = activeTab != null && activeTab.errorMessage == null && !activeTab.isLoading,
-                                onUploadFilesToRemote = { files ->
-                                    activeTab?.let { tab ->
-                                        viewModel.sessionManager.enqueueSftpUploadFromLocalFiles(tab.id, files)
-                                        viewModel.postMessage("Queued ${files.size} item(s) to upload to ${tab.hostLabel}")
-                                    }
-                                },
-                                onPostMessage = { viewModel.postMessage(it) },
-                                isActive = activeSide == FilePaneSide.LOCAL,
-                                onActivate = { activeSide = FilePaneSide.LOCAL },
-                                compact = compactPane,
-                                onBindActions = { activeLocalActions = it },
-                                onRequestCreateSheet = { createChooserSide = FilePaneSide.LOCAL },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
-
-                            RemoteSftpPane(
-                                viewModel = viewModel,
-                                activeTab = activeTab,
-                                allTabs = tabs,
-                                sshHosts = sshHosts,
-                                localTargetDir = localDir,
-                                foldersFirst = prefs.sftpShowFoldersFirst,
-                                onToggleFoldersFirst = { viewModel.setSftpShowFoldersFirst(it) },
-                                isActive = activeSide == FilePaneSide.REMOTE,
-                                onActivate = { activeSide = FilePaneSide.REMOTE },
-                                compact = compactPane,
-                                onOpenHostPicker = { showHostPicker = true },
-                                onOpenTransfers = { showTransfersSheet = true },
-                                onOpenTerminalWorkspace = onOpenTerminalWorkspace,
-                                onBindActions = { activeRemoteActions = it },
-                                onRequestCreateSheet = { createChooserSide = FilePaneSide.REMOTE },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
-                        }
-                    } else if (compactView == CompactPaneView.LOCAL) {
                         LocalFilePane(
                             workspace = localWorkspace,
                             currentDir = localDir,
@@ -310,14 +367,16 @@ fun SftpScreen(
                                 }
                             },
                             onPostMessage = { viewModel.postMessage(it) },
-                            isActive = true,
+                            isActive = activeSide == FilePaneSide.LOCAL,
                             onActivate = { activeSide = FilePaneSide.LOCAL },
-                            compact = false,
+                            compact = compactPane,
                             onBindActions = { activeLocalActions = it },
                             onRequestCreateSheet = { createChooserSide = FilePaneSide.LOCAL },
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
                         )
-                    } else {
+
                         RemoteSftpPane(
                             viewModel = viewModel,
                             activeTab = activeTab,
@@ -326,17 +385,61 @@ fun SftpScreen(
                             localTargetDir = localDir,
                             foldersFirst = prefs.sftpShowFoldersFirst,
                             onToggleFoldersFirst = { viewModel.setSftpShowFoldersFirst(it) },
-                            isActive = true,
+                            isActive = activeSide == FilePaneSide.REMOTE,
                             onActivate = { activeSide = FilePaneSide.REMOTE },
-                            compact = false,
+                            compact = compactPane,
                             onOpenHostPicker = { showHostPicker = true },
                             onOpenTransfers = { showTransfersSheet = true },
                             onOpenTerminalWorkspace = onOpenTerminalWorkspace,
                             onBindActions = { activeRemoteActions = it },
                             onRequestCreateSheet = { createChooserSide = FilePaneSide.REMOTE },
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
                         )
                     }
+                } else if (compactView == CompactPaneView.LOCAL) {
+                    LocalFilePane(
+                        workspace = localWorkspace,
+                        currentDir = localDir,
+                        onDirChange = { localDir = it },
+                        refreshSignal = localRefreshTick + localManualTick,
+                        foldersFirst = prefs.sftpShowFoldersFirst,
+                        onToggleFoldersFirst = { viewModel.setSftpShowFoldersFirst(it) },
+                        hasActiveRemoteTarget = activeTab != null && activeTab.errorMessage == null && !activeTab.isLoading,
+                        onUploadFilesToRemote = { files ->
+                            activeTab?.let { tab ->
+                                viewModel.sessionManager.enqueueSftpUploadFromLocalFiles(tab.id, files)
+                                viewModel.postMessage("Queued ${files.size} item(s) to upload to ${tab.hostLabel}")
+                            }
+                        },
+                        onPostMessage = { viewModel.postMessage(it) },
+                        isActive = true,
+                        onActivate = { activeSide = FilePaneSide.LOCAL },
+                        compact = false,
+                        onBindActions = { activeLocalActions = it },
+                        onRequestCreateSheet = { createChooserSide = FilePaneSide.LOCAL },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    RemoteSftpPane(
+                        viewModel = viewModel,
+                        activeTab = activeTab,
+                        allTabs = tabs,
+                        sshHosts = sshHosts,
+                        localTargetDir = localDir,
+                        foldersFirst = prefs.sftpShowFoldersFirst,
+                        onToggleFoldersFirst = { viewModel.setSftpShowFoldersFirst(it) },
+                        isActive = true,
+                        onActivate = { activeSide = FilePaneSide.REMOTE },
+                        compact = false,
+                        onOpenHostPicker = { showHostPicker = true },
+                        onOpenTransfers = { showTransfersSheet = true },
+                        onOpenTerminalWorkspace = onOpenTerminalWorkspace,
+                        onBindActions = { activeRemoteActions = it },
+                        onRequestCreateSheet = { createChooserSide = FilePaneSide.REMOTE },
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
 
@@ -377,7 +480,6 @@ fun SftpScreen(
                 if (localWorkspace.isWithinAllowedRoots(folder) && folder.isDirectory) {
                     localDir = folder
                     activeSide = FilePaneSide.LOCAL
-                    compactView = CompactPaneView.LOCAL
                 }
             },
             onPostMessage = { viewModel.postMessage(it) }

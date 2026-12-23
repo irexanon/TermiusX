@@ -250,6 +250,7 @@ object ServerTelemetryParser {
         return MemoryMetrics(
             totalBytes = totalKb * 1024L,
             usedBytes = usedKb * 1024L,
+            freeBytes = freeKb.coerceAtLeast(0L) * 1024L,
             availableBytes = availKb.coerceAtLeast(0L) * 1024L,
             buffersBytes = buffersKb * 1024L,
             cachedBytes = cachedKb.coerceAtLeast(0L) * 1024L,

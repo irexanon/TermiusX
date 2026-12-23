@@ -3,6 +3,10 @@ package com.termiusx.ui.terminal
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -127,6 +131,7 @@ import com.termiusx.terminal.SessionStatus
 import com.termiusx.terminal.SftpTabState
 import com.termiusx.terminal.TerminalTabState
 import com.termiusx.ui.TermiVaultViewModel
+import com.termiusx.ui.components.AnimatedHostIconBadge
 import com.termiusx.ui.components.TerminalAppearanceSheet
 import com.termiusx.ui.theme.HostIconStyle
 import com.termiusx.ui.theme.JetBrainsMonoFamily
@@ -832,20 +837,38 @@ fun TerminalWorkspaceScreen(
                     }
                 )
 
-                // Termius-style Connecting / Connection Failed Overlay Sheet (keeps PTY buffer clean)
-                val showConnectionOverlay = (
-                    (activeTab.status == SessionStatus.CONNECTING || activeTab.status == SessionStatus.RECONNECTING) &&
-                        activeTab.protocol != ConnectionProtocol.LOCAL
-                    ) || activeTab.status == SessionStatus.ERROR
+                // Smart Termius-style Connection UX:
+                // Full handshake sheet ONLY for first-time connections, errors, or when user expands details.
+                // Known returning hosts use a sleek floating pill with an animated squircle perimeter ring.
+                var expandConnectingDetails by remember(activeTab.id) { mutableStateOf(false) }
+                LaunchedEffect(activeTab.id, activeTab.status) {
+                    if (activeTab.status == SessionStatus.CONNECTED) {
+                        expandConnectingDetails = false
+                    }
+                }
+                val isRemoteConnecting = (
+                    activeTab.status == SessionStatus.CONNECTING ||
+                        activeTab.status == SessionStatus.RECONNECTING
+                    ) && activeTab.protocol != ConnectionProtocol.LOCAL
+                val showFullConnectionSheet = activeTab.status == SessionStatus.ERROR ||
+                    (isRemoteConnecting && (activeTab.isFirstTimeConnection || expandConnectingDetails))
+                val showCompactConnectingPill = isRemoteConnecting && !showFullConnectionSheet
+                val linkedHost = activeTab.hostId?.let { hostById[it] }
+                val activeTabHostIcon = HostIconStyle.fromId(linkedHost?.osIcon)
+
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showConnectionOverlay,
+                    visible = showFullConnectionSheet,
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
-                    val linkedHost = activeTab.hostId?.let { hostById[it] }
                     ConnectionStatusOverlayCard(
                         tab = activeTab,
+                        hostIcon = activeTabHostIcon,
                         accentColor = activeScheme.cursor,
                         canEditHost = linkedHost != null,
+                        canCollapse = isRemoteConnecting && !activeTab.isFirstTimeConnection,
+                        onCollapse = { expandConnectingDetails = false },
                         onCancel = { viewModel.sessionManager.closeTerminalTab(activeTab.id) },
                         onStartOver = {
                             viewModel.sessionManager.reconnectTerminalTab(activeTab.id, prefs.defaultThemeId)
@@ -855,9 +878,25 @@ fun TerminalWorkspaceScreen(
                         }
                     )
                 }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showCompactConnectingPill,
+                    enter = fadeIn() + slideInVertically { it },
+                    exit = fadeOut() + slideOutVertically { it },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    CompactConnectingPill(
+                        tab = activeTab,
+                        hostIcon = activeTabHostIcon,
+                        onExpandDetails = { expandConnectingDetails = true },
+                        onCancel = { viewModel.sessionManager.closeTerminalTab(activeTab.id) }
+                    )
+                }
             }
 
-            // Bottom Floating Session Bar: [<] [OS icon + session title + ×] [+] [⌨] [⊞]
+            // Bottom Floating Session Bar: [<] [OS icon + session title + ×] [+] [⊞]
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -931,12 +970,26 @@ fun TerminalWorkspaceScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = hostIcon.icon,
-                                        contentDescription = null,
-                                        tint = pillTextColor,
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                    if (tab.status == SessionStatus.CONNECTING || tab.status == SessionStatus.RECONNECTING) {
+                                        AnimatedHostIconBadge(
+                                            icon = hostIcon.icon,
+                                            containerColor = hostIcon.containerFor(extras.isDark),
+                                            contentColor = hostIcon.tintFor(extras.isDark),
+                                            status = tab.status,
+                                            size = 20.dp,
+                                            iconSize = 12.dp,
+                                            cornerRadius = 6.dp,
+                                            ringStrokeWidth = 1.6.dp,
+                                            ringGap = 1.2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = hostIcon.icon,
+                                            contentDescription = null,
+                                            tint = pillTextColor,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
                                     if (tab.isRecordingLog) {
                                         Box(
                                             modifier = Modifier
@@ -1000,12 +1053,26 @@ fun TerminalWorkspaceScreen(
                                         .testTag("tab_compact_${tab.id}"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        imageVector = hostIcon.icon,
-                                        contentDescription = "Switch to ${tab.title}",
-                                        tint = pillTextColor,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    if (tab.status == SessionStatus.CONNECTING || tab.status == SessionStatus.RECONNECTING) {
+                                        AnimatedHostIconBadge(
+                                            icon = hostIcon.icon,
+                                            containerColor = hostIcon.containerFor(extras.isDark),
+                                            contentColor = hostIcon.tintFor(extras.isDark),
+                                            status = tab.status,
+                                            size = 24.dp,
+                                            iconSize = 14.dp,
+                                            cornerRadius = 7.dp,
+                                            ringStrokeWidth = 1.8.dp,
+                                            ringGap = 1.4.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = hostIcon.icon,
+                                            contentDescription = "Switch to ${tab.title}",
+                                            tint = pillTextColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                     if (tab.status == SessionStatus.ERROR) {
                                         Box(
                                             modifier = Modifier
@@ -1032,18 +1099,6 @@ fun TerminalWorkspaceScreen(
                         showQuickConnect = true
                     },
                     modifier = Modifier.testTag("btn_new_tab_quick_connect")
-                )
-
-                SessionBarIconPill(
-                    icon = Icons.Filled.Keyboard,
-                    contentDescription = "Toggle keyboard",
-                    containerColor = controlPillBg,
-                    iconTint = activeScheme.cursor,
-                    onClick = {
-                        surfaceController.requestKeyboard()
-                        keyboardController?.show()
-                    },
-                    modifier = Modifier.testTag("btn_term_keyboard_toggle")
                 )
 
                 SessionBarIconPill(
@@ -1710,23 +1765,27 @@ fun TerminalWorkspaceScreen(
 @Composable
 private fun ConnectionStatusOverlayCard(
     tab: TerminalTabState,
+    hostIcon: HostIconStyle,
     accentColor: Color,
     canEditHost: Boolean,
+    canCollapse: Boolean,
+    onCollapse: () -> Unit,
     onCancel: () -> Unit,
     onStartOver: () -> Unit,
     onEditHost: () -> Unit
 ) {
+    val extras = TermiVaultThemeExtras
     val isError = tab.status == SessionStatus.ERROR
     val statusColor = if (isError) MaterialTheme.colorScheme.error else accentColor
     val title = when (tab.status) {
         SessionStatus.ERROR -> "Connection failed"
         SessionStatus.RECONNECTING -> "Reconnecting…"
-        else -> "Connecting…"
+        else -> if (tab.isFirstTimeConnection) "First-time connection…" else "Connecting…"
     }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         tonalElevation = 6.dp,
         shadowElevation = 12.dp,
         modifier = Modifier
@@ -1744,22 +1803,64 @@ private fun ConnectionStatusOverlayCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                TextButton(
-                    onClick = onCancel,
-                    modifier = Modifier.testTag("btn_connection_cancel")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                        text = "Cancel",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                    AnimatedHostIconBadge(
+                        icon = hostIcon.icon,
+                        containerColor = hostIcon.containerFor(extras.isDark),
+                        contentColor = hostIcon.tintFor(extras.isDark),
+                        status = tab.status,
+                        size = 38.dp,
+                        iconSize = 20.dp,
+                        cornerRadius = 12.dp,
+                        ringStrokeWidth = 2.4.dp,
+                        ringGap = 2.dp
                     )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = tab.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (canCollapse) {
+                        IconButton(
+                            onClick = onCollapse,
+                            modifier = Modifier.testTag("btn_connection_collapse")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "Minimize connection log",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = onCancel,
+                        modifier = Modifier.testTag("btn_connection_cancel")
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
 
@@ -1888,6 +1989,86 @@ private fun ConnectionStatusOverlayCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Sleek Material 3 Expressive floating status capsule shown for routine reconnects
+ * to known hosts so the full handshake sheet stays reserved for first-time setups & errors.
+ */
+@Composable
+private fun CompactConnectingPill(
+    tab: TerminalTabState,
+    hostIcon: HostIconStyle,
+    onExpandDetails: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val extras = TermiVaultThemeExtras
+    val latestStep = tab.connectionSteps.lastOrNull() ?: tab.subtitle
+    val heading = if (tab.status == SessionStatus.RECONNECTING) {
+        "Reconnecting ${tab.title}…"
+    } else {
+        "Connecting ${tab.title}…"
+    }
+
+    Surface(
+        onClick = onExpandDetails,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.dp, extras.statusConnecting.copy(alpha = 0.35f)),
+        shadowElevation = 8.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 520.dp)
+            .testTag("compact_connecting_pill")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AnimatedHostIconBadge(
+                icon = hostIcon.icon,
+                containerColor = hostIcon.containerFor(extras.isDark),
+                contentColor = hostIcon.tintFor(extras.isDark),
+                status = tab.status,
+                size = 34.dp,
+                iconSize = 18.dp,
+                cornerRadius = 11.dp,
+                ringStrokeWidth = 2.2.dp,
+                ringGap = 1.8.dp
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = heading,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = latestStep,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = extras.statusConnecting,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onCancel,
+                modifier = Modifier.testTag("btn_compact_connect_cancel")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Cancel connection",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

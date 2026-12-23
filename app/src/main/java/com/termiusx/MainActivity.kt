@@ -129,6 +129,7 @@ import com.termiusx.terminal.TerminalTabState
 import com.termiusx.ui.MainDestination
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.VaultCategory
+import com.termiusx.ui.components.AnimatedHostIconBadge
 import com.termiusx.ui.monitor.ServerDetailScreen
 import com.termiusx.ui.monitor.ServerMonitorScreen
 import com.termiusx.ui.onboarding.WelcomeOnboardingScreen
@@ -1251,6 +1252,10 @@ private fun MainBodyContent(
                 onOpenSftp = { host ->
                     viewModel.openSftpForHost(host)
                     onOpenSftp()
+                },
+                onOpenSnippets = {
+                    viewModel.selectCategory(VaultCategory.SNIPPETS)
+                    onCloseMonitor()
                 }
             )
         } else {
@@ -1272,37 +1277,11 @@ private fun MainBodyContent(
     }
 
     if (isSftpOverlayOpen) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onCloseSftp,
-                    modifier = Modifier.testTag("btn_sftp_back")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-                Text(
-                    text = "Back",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-            }
-            Box(modifier = Modifier.weight(1f)) {
-                SftpScreen(
-                    viewModel = viewModel,
-                    onOpenTerminalWorkspace = onOpenTerminalFullscreen
-                )
-            }
-        }
+        SftpScreen(
+            viewModel = viewModel,
+            onBack = onCloseSftp,
+            onOpenTerminalWorkspace = onOpenTerminalFullscreen
+        )
         return
     }
 
@@ -1399,27 +1378,23 @@ private fun DestinationIcon(
                     }
                 }
             } else if (activeTab != null) {
-                val borderColor = when (activeTab.status) {
+                val iconTint = when (activeTab.status) {
                     SessionStatus.CONNECTED -> extras.statusConnected
                     SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
                     SessionStatus.ERROR -> MaterialTheme.colorScheme.error
-                    SessionStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                    SessionStatus.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                 }
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                        .border(1.4.dp, borderColor, RoundedCornerShape(6.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = activeHostIconStyle.icon,
-                        contentDescription = dest.label,
-                        tint = borderColor,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
+                AnimatedHostIconBadge(
+                    icon = activeHostIconStyle.icon,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    contentColor = iconTint,
+                    status = activeTab.status,
+                    size = 20.dp,
+                    iconSize = 13.dp,
+                    cornerRadius = 5.dp,
+                    ringStrokeWidth = 1.6.dp,
+                    ringGap = 1.2.dp
+                )
             } else {
                 val stroke = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                 Box(

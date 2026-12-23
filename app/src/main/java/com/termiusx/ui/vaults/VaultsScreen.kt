@@ -109,6 +109,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -144,6 +145,7 @@ import com.termiusx.terminal.SessionStatus
 import com.termiusx.terminal.TerminalTabState
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.VaultCategory
+import com.termiusx.ui.components.AnimatedHostIconBadge
 import com.termiusx.ui.components.ConfirmDestructiveDialog
 import com.termiusx.ui.components.EmptyOrFilteredState
 import com.termiusx.ui.components.ExpressiveIconMedallion
@@ -205,6 +207,21 @@ fun VaultsScreen(
     var selectedBulkHostIds by remember { mutableStateOf(setOf<Long>()) }
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
+    var pendingAutoOpenTabId by remember { mutableStateOf<String?>(null) }
+
+    // Returning known hosts animate their squircle icon ring on Vaults first,
+    // then jump straight into Terminal the moment SSH connects (or opens the error sheet on failure).
+    LaunchedEffect(activeTerminalTabs, pendingAutoOpenTabId) {
+        val targetId = pendingAutoOpenTabId ?: return@LaunchedEffect
+        val tab = activeTerminalTabs.firstOrNull { it.id == targetId }
+        if (tab == null) {
+            pendingAutoOpenTabId = null
+        } else if (tab.status == SessionStatus.CONNECTED || tab.status == SessionStatus.ERROR) {
+            viewModel.sessionManager.selectTerminalTab(tab.id)
+            pendingAutoOpenTabId = null
+            onOpenTerminalWorkspace()
+        }
+    }
 
     val sshConfigImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importSshConfigFromUri(uri)
@@ -632,12 +649,42 @@ fun VaultsScreen(
                         onToggleGroup = { viewModel.toggleGroupExpanded(it) },
                         onEditGroup = { editingGroup = it },
                         onConnectHost = { host ->
-                            viewModel.connectHost(host, forceNewTab = false)
-                            onOpenTerminalWorkspace()
+                            val proto = runCatching { ConnectionProtocol.valueOf(host.protocol) }
+                                .getOrDefault(ConnectionProtocol.SSH)
+                            val existingForHost = activeTerminalTabs.filter { it.hostId == host.id }
+                            val alreadyConnectingOrLive = existingForHost.any {
+                                it.status == SessionStatus.CONNECTED ||
+                                    it.status == SessionStatus.CONNECTING ||
+                                    it.status == SessionStatus.RECONNECTING
+                            }
+                            val existingErrorTab = existingForHost.firstOrNull { it.status == SessionStatus.ERROR }
+                            val isFirstTimeHost = host.lastConnectedAt == null
+                            if (proto == ConnectionProtocol.LOCAL || isFirstTimeHost || alreadyConnectingOrLive) {
+                                pendingAutoOpenTabId = null
+                                viewModel.connectHost(host, forceNewTab = false)
+                                onOpenTerminalWorkspace()
+                            } else if (existingErrorTab != null) {
+                                viewModel.sessionManager.selectTerminalTab(existingErrorTab.id)
+                                viewModel.sessionManager.reconnectTerminalTab(existingErrorTab.id, prefs.defaultThemeId)
+                                pendingAutoOpenTabId = existingErrorTab.id
+                            } else {
+                                // Known returning host: animate the squircle ring right on the Hosts card,
+                                // then auto-open Terminal as soon as SSH connects (or errors).
+                                val tabId = viewModel.connectHost(host, forceNewTab = false)
+                                pendingAutoOpenTabId = tabId
+                            }
                         },
                         onConnectNewTab = { host ->
-                            viewModel.connectHost(host, forceNewTab = true)
-                            onOpenTerminalWorkspace()
+                            val proto = runCatching { ConnectionProtocol.valueOf(host.protocol) }
+                                .getOrDefault(ConnectionProtocol.SSH)
+                            if (proto == ConnectionProtocol.LOCAL || host.lastConnectedAt == null) {
+                                pendingAutoOpenTabId = null
+                                viewModel.connectHost(host, forceNewTab = true)
+                                onOpenTerminalWorkspace()
+                            } else {
+                                val tabId = viewModel.connectHost(host, forceNewTab = true)
+                                pendingAutoOpenTabId = tabId
+                            }
                         },
                         onSelectActiveTab = { tabId ->
                             viewModel.sessionManager.selectTerminalTab(tabId)
@@ -964,15 +1011,20 @@ private fun HostsSection(
                 it.hostId != null && (
                     it.status == SessionStatus.CONNECTED ||
                         it.status == SessionStatus.CONNECTING ||
-                        it.status == SessionStatus.RECONNECTING
+                        it.status == SessionStatus.RECONNECTING ||
+                        it.status == SessionStatus.ERROR
                     )
             }
             .groupBy { it.hostId!! }
     }
     val activeHostStatusMap = remember(activeTabsByHostId) {
         activeTabsByHostId.mapValues { (_, list) ->
-            if (list.any { it.status == SessionStatus.CONNECTED }) SessionStatus.CONNECTED
-            else list.first().status
+            when {
+                list.any { it.status == SessionStatus.CONNECTING || it.status == SessionStatus.RECONNECTING } ->
+                    list.first { it.status == SessionStatus.CONNECTING || it.status == SessionStatus.RECONNECTING }.status
+                list.any { it.status == SessionStatus.CONNECTED } -> SessionStatus.CONNECTED
+                else -> list.first().status
+            }
         }
     }
 
@@ -1500,11 +1552,6 @@ private fun HostGridCard(
     val customAccent = remember(host.customColorHex) { parseCustomAccentColor(host.customColorHex) }
     val extras = TermiVaultThemeExtras
     val isLive = activeTabs.isNotEmpty()
-    val liveDotColor = when (liveStatus) {
-        SessionStatus.CONNECTED -> extras.statusConnected
-        SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
-        else -> null
-    }
     val resolvedUser = host.username.ifBlank {
         parentGroup?.defaultUsername?.takeIf { it.isNotBlank() } ?: "root"
     }
@@ -1512,9 +1559,12 @@ private fun HostGridCard(
     Surface(
         onClick = onTap,
         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-        border = if (liveStatus == SessionStatus.CONNECTED) {
-            BorderStroke(1.dp, extras.statusConnected.copy(alpha = 0.45f))
-        } else null,
+        border = when (liveStatus) {
+            SessionStatus.CONNECTED -> BorderStroke(1.dp, extras.statusConnected.copy(alpha = 0.45f))
+            SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> BorderStroke(1.dp, extras.statusConnecting.copy(alpha = 0.45f))
+            SessionStatus.ERROR -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
+            else -> null
+        },
         shape = RoundedCornerShape(24.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -1523,35 +1573,24 @@ private fun HostGridCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, top = 14.dp, end = 6.dp, bottom = 16.dp)
+                .padding(start = 14.dp, top = 12.dp, end = 6.dp, bottom = 16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box {
-                    ExpressiveIconMedallion(
-                        icon = badge.icon,
-                        containerColor = customAccent?.copy(alpha = 0.22f) ?: badge.containerFor(extras.isDark),
-                        contentColor = customAccent ?: badge.tintFor(extras.isDark),
-                        size = 44.dp,
-                        iconSize = 22.dp,
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    if (liveDotColor != null) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .size(13.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .padding(2.dp)
-                                .clip(CircleShape)
-                                .background(liveDotColor)
-                        )
-                    }
-                }
+                AnimatedHostIconBadge(
+                    icon = badge.icon,
+                    containerColor = customAccent?.copy(alpha = 0.22f) ?: badge.containerFor(extras.isDark),
+                    contentColor = customAccent ?: badge.tintFor(extras.isDark),
+                    status = liveStatus,
+                    size = 44.dp,
+                    iconSize = 22.dp,
+                    cornerRadius = 15.dp,
+                    ringStrokeWidth = 2.6.dp,
+                    ringGap = 2.2.dp
+                )
 
                 if (bulkSelectMode) {
                     Checkbox(
@@ -1627,13 +1666,22 @@ private fun HostGridCard(
             )
             val sub = when (liveStatus) {
                 SessionStatus.CONNECTED -> "Active"
-                SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> "Connecting…"
+                SessionStatus.CONNECTING -> "Connecting…"
+                SessionStatus.RECONNECTING -> "Reconnecting…"
+                SessionStatus.ERROR -> "Connection failed"
                 else -> "${protocol.label.lowercase()}, $resolvedUser"
+            }
+            val subColor = when (liveStatus) {
+                SessionStatus.CONNECTED -> extras.statusConnected
+                SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
+                SessionStatus.ERROR -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             Text(
                 text = sub,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (liveStatus == SessionStatus.CONNECTED) extras.statusConnected else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = if (liveStatus != null) FontWeight.SemiBold else FontWeight.Normal,
+                color = subColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(end = 10.dp)
@@ -1671,11 +1719,6 @@ private fun HostSegmentedRow(
     val customAccent = remember(host.customColorHex) { parseCustomAccentColor(host.customColorHex) }
     val extras = TermiVaultThemeExtras
     val isLive = activeTabs.isNotEmpty()
-    val liveDotColor = when (liveStatus) {
-        SessionStatus.CONNECTED -> extras.statusConnected
-        SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
-        else -> null
-    }
     val resolvedUser = host.username.ifBlank {
         parentGroup?.defaultUsername?.takeIf { it.isNotBlank() } ?: "root"
     }
@@ -1692,7 +1735,7 @@ private fun HostSegmentedRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+                .padding(start = 10.dp, top = 9.dp, bottom = 9.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (bulkSelectMode) {
@@ -1702,29 +1745,18 @@ private fun HostSegmentedRow(
                 )
                 Spacer(Modifier.width(6.dp))
             }
-            Box {
-                ExpressiveIconMedallion(
-                    icon = badge.icon,
-                    containerColor = customAccent?.copy(alpha = 0.22f) ?: badge.containerFor(extras.isDark),
-                    contentColor = customAccent ?: badge.tintFor(extras.isDark),
-                    size = 46.dp,
-                    iconSize = 23.dp,
-                    shape = RoundedCornerShape(14.dp)
-                )
-                if (liveDotColor != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(13.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .padding(2.dp)
-                            .clip(CircleShape)
-                            .background(liveDotColor)
-                    )
-                }
-            }
-            Spacer(Modifier.width(14.dp))
+            AnimatedHostIconBadge(
+                icon = badge.icon,
+                containerColor = customAccent?.copy(alpha = 0.22f) ?: badge.containerFor(extras.isDark),
+                contentColor = customAccent ?: badge.tintFor(extras.isDark),
+                status = liveStatus,
+                size = 46.dp,
+                iconSize = 23.dp,
+                cornerRadius = 14.dp,
+                ringStrokeWidth = 2.8.dp,
+                ringGap = 2.2.dp
+            )
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1758,7 +1790,9 @@ private fun HostSegmentedRow(
                 }
                 val sub = when (liveStatus) {
                     SessionStatus.CONNECTED -> "Active"
-                    SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> "Connecting…"
+                    SessionStatus.CONNECTING -> "Connecting…"
+                    SessionStatus.RECONNECTING -> "Reconnecting…"
+                    SessionStatus.ERROR -> "Connection failed"
                     else -> buildString {
                         append(protocol.label.lowercase())
                         append(", ")
@@ -1766,10 +1800,17 @@ private fun HostSegmentedRow(
                         if (resolvedPort != protocol.defaultPort) append(":$resolvedPort")
                     }
                 }
+                val subColor = when (liveStatus) {
+                    SessionStatus.CONNECTED -> extras.statusConnected
+                    SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
+                    SessionStatus.ERROR -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
                 Text(
                     sub,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (liveStatus == SessionStatus.CONNECTED) extras.statusConnected else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (liveStatus != null) FontWeight.SemiBold else FontWeight.Normal,
+                    color = subColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1777,9 +1818,15 @@ private fun HostSegmentedRow(
             if (!bulkSelectMode) {
                 if (activeTabs.isNotEmpty()) {
                     Box {
+                        val countAccent = when (liveStatus) {
+                            SessionStatus.CONNECTED -> extras.statusConnected
+                            SessionStatus.CONNECTING, SessionStatus.RECONNECTING -> extras.statusConnecting
+                            SessionStatus.ERROR -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
                         ActiveWindowCountButton(
                             count = activeTabs.size,
-                            accentColor = if (liveStatus == SessionStatus.CONNECTED) extras.statusConnected else MaterialTheme.colorScheme.onSurface,
+                            accentColor = countAccent,
                             onClick = { windowsMenuOpen = true },
                             modifier = Modifier.testTag("host_active_count_${host.id}")
                         )

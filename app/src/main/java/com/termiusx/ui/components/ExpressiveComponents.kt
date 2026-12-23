@@ -1,11 +1,20 @@
 package com.termiusx.ui.components
 
+import android.graphics.PathMeasure
+import android.graphics.RectF
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +51,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -51,6 +64,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.termiusx.R
+import com.termiusx.terminal.SessionStatus
 import com.termiusx.ui.theme.TermiVaultThemeExtras
 import com.termiusx.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.delay
@@ -259,6 +273,238 @@ fun ExpressiveIconMedallion(
             tint = contentColor,
             modifier = Modifier.size(iconSize)
         )
+    }
+}
+
+/**
+ * Termius-inspired Material 3 Expressive host icon medallion with an animated rounded-square
+ * perimeter progress comet while connecting/reconnecting, a crisp emerald glow ring when active,
+ * and an attention error ring on failure.
+ */
+@Composable
+fun AnimatedHostIconBadge(
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    status: SessionStatus?,
+    size: Dp = 46.dp,
+    iconSize: Dp = 23.dp,
+    cornerRadius: Dp = 14.dp,
+    ringStrokeWidth: Dp = 2.6.dp,
+    ringGap: Dp = 2.2.dp,
+    modifier: Modifier = Modifier
+) {
+    val extras = TermiVaultThemeExtras
+    val reducedMotion = rememberReducedMotion()
+    val isConnecting = status == SessionStatus.CONNECTING || status == SessionStatus.RECONNECTING
+    val isConnected = status == SessionStatus.CONNECTED
+    val isError = status == SessionStatus.ERROR
+    val hasRing = isConnecting || isConnected || isError
+
+    val connectingColor = extras.statusConnecting
+    val connectingHighlight = lerp(connectingColor, Color.White, 0.45f)
+    val connectedColor = extras.statusConnected
+    val errorColor = MaterialTheme.colorScheme.error
+
+    val ringExpansion by animateFloatAsState(
+        targetValue = if (hasRing) 1f else 0f,
+        animationSpec = if (reducedMotion) tween(0) else spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "host_ring_expand"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = when {
+            isConnecting -> 0.94f
+            isConnected -> 1f
+            else -> 1f
+        },
+        animationSpec = if (reducedMotion) tween(0) else spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "host_icon_scale"
+    )
+
+    val headProgress: Float
+    val arcFraction: Float
+    val pulseAlpha: Float
+    if (isConnecting && !reducedMotion) {
+        val infinite = rememberInfiniteTransition(label = "host_ring_comet")
+        headProgress = infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1280, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "comet_head"
+        ).value
+        arcFraction = infinite.animateFloat(
+            initialValue = 0.26f,
+            targetValue = 0.44f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 920, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "comet_span"
+        ).value
+        pulseAlpha = infinite.animateFloat(
+            initialValue = 0.22f,
+            targetValue = 0.46f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 920, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "comet_glow"
+        ).value
+    } else if (isError && !reducedMotion) {
+        val infinite = rememberInfiniteTransition(label = "host_ring_error")
+        headProgress = 0f
+        arcFraction = 1f
+        pulseAlpha = infinite.animateFloat(
+            initialValue = 0.18f,
+            targetValue = 0.48f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "error_pulse"
+        ).value
+    } else {
+        headProgress = 0f
+        arcFraction = 0.36f
+        pulseAlpha = 0.28f
+    }
+
+    val ringAllowance = (ringStrokeWidth + ringGap) * 2
+    val totalBoxSize = size + ringAllowance
+    val outerCornerRadius = cornerRadius + ringGap + (ringStrokeWidth / 2f)
+
+    Box(
+        modifier = modifier.size(totalBoxSize),
+        contentAlignment = Alignment.Center
+    ) {
+        if (ringExpansion > 0.01f) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokePx = ringStrokeWidth.toPx() * ringExpansion
+                val inset = strokePx / 2f + 1.dp.toPx()
+                val rect = RectF(inset, inset, this.size.width - inset, this.size.height - inset)
+                val radiusPx = outerCornerRadius.toPx().coerceAtMost(minOf(rect.width(), rect.height()) / 2f)
+
+                val perimeterPath = android.graphics.Path().apply {
+                    addRoundRect(rect, radiusPx, radiusPx, android.graphics.Path.Direction.CW)
+                }
+
+                when {
+                    isConnecting && !reducedMotion -> {
+                        // Subtle tinted track around the squircle
+                        drawPath(
+                            path = perimeterPath.asComposePath(),
+                            color = connectingColor.copy(alpha = 0.18f * ringExpansion),
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        )
+
+                        val pm = PathMeasure(perimeterPath, false)
+                        val totalLen = pm.length
+                        if (totalLen > 0f) {
+                            val tailLen = totalLen * arcFraction
+                            val endDist = headProgress * totalLen
+                            val startDist = endDist - tailLen
+
+                            val cometPath = android.graphics.Path()
+                            if (startDist >= 0f) {
+                                pm.getSegment(startDist, endDist, cometPath, true)
+                            } else {
+                                pm.getSegment(totalLen + startDist, totalLen, cometPath, true)
+                                pm.getSegment(0f, endDist, cometPath, true)
+                            }
+
+                            val composeComet = cometPath.asComposePath()
+                            // Soft outer bloom halo
+                            drawPath(
+                                path = composeComet,
+                                color = connectingColor.copy(alpha = pulseAlpha * ringExpansion),
+                                style = Stroke(width = strokePx * 2.15f, cap = StrokeCap.Round)
+                            )
+                            // Crisp vibrant comet stroke
+                            drawPath(
+                                path = composeComet,
+                                color = connectingColor.copy(alpha = 0.96f * ringExpansion),
+                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                            )
+
+                            // Bright leading tip sparkle (front 12% of the comet)
+                            val tipLen = totalLen * 0.08f
+                            val tipStart = endDist - tipLen
+                            val tipPath = android.graphics.Path()
+                            if (tipStart >= 0f) {
+                                pm.getSegment(tipStart, endDist, tipPath, true)
+                            } else {
+                                pm.getSegment(totalLen + tipStart, totalLen, tipPath, true)
+                                pm.getSegment(0f, endDist, tipPath, true)
+                            }
+                            drawPath(
+                                path = tipPath.asComposePath(),
+                                color = connectingHighlight.copy(alpha = 0.95f * ringExpansion),
+                                style = Stroke(width = strokePx * 1.05f, cap = StrokeCap.Round)
+                            )
+                        }
+                    }
+                    isConnecting -> {
+                        // Reduced-motion connecting state
+                        drawPath(
+                            path = perimeterPath.asComposePath(),
+                            color = connectingColor.copy(alpha = 0.85f * ringExpansion),
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        )
+                    }
+                    isConnected -> {
+                        val composePerimeter = perimeterPath.asComposePath()
+                        drawPath(
+                            path = composePerimeter,
+                            color = connectedColor.copy(alpha = 0.22f * ringExpansion),
+                            style = Stroke(width = strokePx * 2.0f, cap = StrokeCap.Round)
+                        )
+                        drawPath(
+                            path = composePerimeter,
+                            color = connectedColor.copy(alpha = 0.95f * ringExpansion),
+                            style = Stroke(width = strokePx * 0.95f, cap = StrokeCap.Round)
+                        )
+                    }
+                    isError -> {
+                        val composePerimeter = perimeterPath.asComposePath()
+                        drawPath(
+                            path = composePerimeter,
+                            color = errorColor.copy(alpha = pulseAlpha * ringExpansion),
+                            style = Stroke(width = strokePx * 2.0f, cap = StrokeCap.Round)
+                        )
+                        drawPath(
+                            path = composePerimeter,
+                            color = errorColor.copy(alpha = 0.92f * ringExpansion),
+                            style = Stroke(width = strokePx * 0.95f, cap = StrokeCap.Round)
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .size(size)
+                .scale(iconScale)
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(containerColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(iconSize)
+            )
+        }
     }
 }
 

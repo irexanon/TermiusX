@@ -26,12 +26,16 @@ data class CpuMetrics(
     val iowaitPercent: Float = 0f,
     val corePercents: List<Float> = emptyList(),
     val coreCount: Int = 0
-)
+) {
+    val idlePercent: Float
+        get() = (100f - totalPercent).coerceIn(0f, 100f)
+}
 
 @Immutable
 data class MemoryMetrics(
     val totalBytes: Long = 0L,
     val usedBytes: Long = 0L,
+    val freeBytes: Long = 0L,
     val availableBytes: Long = 0L,
     val buffersBytes: Long = 0L,
     val cachedBytes: Long = 0L,
@@ -40,6 +44,15 @@ data class MemoryMetrics(
 ) {
     val usedPercent: Float
         get() = if (totalBytes > 0L) (usedBytes.toFloat() / totalBytes.toFloat() * 100f).coerceIn(0f, 100f) else 0f
+
+    val freePercent: Float
+        get() = if (totalBytes > 0L) (freeBytes.toFloat() / totalBytes.toFloat() * 100f).coerceIn(0f, 100f) else 0f
+
+    val availPercent: Float
+        get() = if (totalBytes > 0L) (availableBytes.toFloat() / totalBytes.toFloat() * 100f).coerceIn(0f, 100f) else 0f
+
+    val cachedPercent: Float
+        get() = if (totalBytes > 0L) (cachedBytes.toFloat() / totalBytes.toFloat() * 100f).coerceIn(0f, 100f) else 0f
 
     val swapPercent: Float
         get() = if (swapTotalBytes > 0L) (swapUsedBytes.toFloat() / swapTotalBytes.toFloat() * 100f).coerceIn(0f, 100f) else 0f

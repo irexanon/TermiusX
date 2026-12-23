@@ -86,7 +86,8 @@ data class TerminalTabState(
     val currentWorkingDir: String = "",
     val errorMessage: String? = null,
     val connectionSteps: List<String> = emptyList(),
-    val connectedAt: Long = System.currentTimeMillis()
+    val connectedAt: Long = System.currentTimeMillis(),
+    val isFirstTimeConnection: Boolean = false
 )
 
 data class SftpTabState(
@@ -531,7 +532,8 @@ class TerminalSessionManager(
             isRecordingLog = autoRecordLog,
             connectionSteps = listOf(
                 "Starting a new connection to: \"${host.username.ifBlank { "root" }}@${host.address}\" port \"${host.port ?: protocol.defaultPort}\""
-            )
+            ),
+            isFirstTimeConnection = host.lastConnectedAt == null
         )
         val runtime = createRuntime(tabId, host.id.takeIf { it > 0 }, host)
         runtimes[tabId] = runtime
@@ -577,10 +579,6 @@ class TerminalSessionManager(
                         connectionSteps = if (resilientAttempt == 0) initialSteps else it.connectionSteps
                     ) else it
                 }
-            }
-
-            if (host.id > 0) {
-                repository.touchHostConnected(host.id)
             }
 
             val snap = runtime.emulator.snapshot.value
@@ -637,6 +635,9 @@ class TerminalSessionManager(
             }
 
             updateTabStatus(tabId, SessionStatus.CONNECTED, null, clearConnectionSteps = true)
+            if (host.id > 0) {
+                repository.touchHostConnected(host.id)
+            }
 
             // Auto-start port forwards bound to this host when SSH connects
             if (host.id > 0 && (resolved.protocol == ConnectionProtocol.SSH || resolved.protocol == ConnectionProtocol.RESILIENT_SSH)) {
@@ -2335,7 +2336,8 @@ class TerminalSessionManager(
                     it.copy(
                         status = status,
                         errorMessage = error,
-                        connectionSteps = if (clearConnectionSteps) emptyList() else it.connectionSteps
+                        connectionSteps = if (clearConnectionSteps) emptyList() else it.connectionSteps,
+                        isFirstTimeConnection = if (status == SessionStatus.CONNECTED) false else it.isFirstTimeConnection
                     )
                 } else it
             }
