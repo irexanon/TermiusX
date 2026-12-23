@@ -11,7 +11,15 @@ import com.termiusx.data.local.HostGroupEntity
 import com.termiusx.data.local.KeychainEntity
 import com.termiusx.data.local.SnippetEntity
 import com.termiusx.data.repository.VaultRepository
+import com.termiusx.monitor.ServerOpsParsers
+import com.termiusx.monitor.ServerTelemetryParser
+import com.termiusx.monitor.WakeOnLanSender
+import com.termiusx.monitor.WolHostConfig
 import com.termiusx.security.VaultCrypto
+import com.termiusx.ssh.LocalWorkspaceManager
+import com.termiusx.ssh.SftpArchiveHelper
+import com.termiusx.ssh.SftpFileItem
+import com.termiusx.ssh.SftpSortMode
 import com.termiusx.ssh.SshConfigParser
 import com.termiusx.ssh.SshKeyAlgorithm
 import com.termiusx.ssh.SshKeyGenerator
@@ -25,6 +33,7 @@ import com.termiusx.terminal.TerminalEmulator
 import com.termiusx.terminal.TerminalPoint
 import com.termiusx.terminal.TerminalSelection
 import com.termiusx.terminal.UnderlineStyle
+import com.termiusx.ui.sftp.sortRemoteFiles
 import com.termiusx.ui.terminal.TerminalSurfaceView
 import com.termiusx.ui.theme.TerminalThemes
 import java.io.ByteArrayOutputStream
@@ -546,5 +555,290 @@ class TermiVaultCoreTest {
         assertEquals("\u007F", sent[1])
         assertEquals("\u0008", sent[2])
         assertEquals("\u001BOA", sent[3])
+    }
+
+    @Test
+    fun `sftp archive commands, posix path normalization, speed formatting, and sorting work properly`() {
+        // Compound extension priority: .tar.gz must match tar before .gz
+        val tarGzCmd = SftpArchiveHelper.getDecompressCommand("/var/backups/app's.tar.gz")
+        assertEquals("cd '/var/backups' && tar zxvf 'app'\\''s.tar.gz'", tarGzCmd)
+
+        val tarZstCmd = SftpArchiveHelper.getDecompressCommand("/tmp/build.tar.zst")
+        assertEquals("cd '/tmp' && tar --zstd -xvf 'build.tar.zst'", tarZstCmd)
+
+        val zipCmd = SftpArchiveHelper.getDecompressCommand("bundle.zip")
+        assertEquals("unzip -o 'bundle.zip'", zipCmd)
+
+        assertTrue(SftpArchiveHelper.canDecompress("archive.7z"))
+        assertFalse(SftpArchiveHelper.canDecompress("README.md"))
+        assertEquals(null, SftpArchiveHelper.getDecompressCommand("/tmp/notes.txt"))
+
+        assertEquals("/var/log", SftpArchiveHelper.normalizeRemotePath("//var/tmp/../log/./"))
+        assertEquals("/", SftpArchiveHelper.normalizeRemotePath("/../../"))
+        assertEquals("/etc/nginx/nginx.conf", SftpArchiveHelper.joinRemotePath("/etc/nginx/", "nginx.conf"))
+
+        assertTrue(SftpArchiveHelper.formatSpeed(2048L).contains("KB/s"))
+        assertEquals("2.5s", SftpArchiveHelper.formatElapsedMs(2540L))
+
+        val items = listOf(
+            SftpFileItem("zeta.txt", "/zeta.txt", isDirectory = false, isSymlink = false, sizeBytes = 100, modifiedEpochSec = 10, permissionsString = "-rw-r--r--", octalPermissions = 0x1A4),
+            SftpFileItem(".env", "/.env", isDirectory = false, isSymlink = false, sizeBytes = 50, modifiedEpochSec = 20, permissionsString = "-rw-------", octalPermissions = 0x180),
+            SftpFileItem("beta", "/beta", isDirectory = true, isSymlink = false, sizeBytes = 0, modifiedEpochSec = 5, permissionsString = "drwxr-xr-x", octalPermissions = 0x1ED),
+            SftpFileItem("alpha.log", "/alpha.log", isDirectory = false, isSymlink = false, sizeBytes = 500, modifiedEpochSec = 30, permissionsString = "-rw-r--r--", octalPermissions = 0x1A4)
+        )
+
+        val foldersFirstVisible = sortRemoteFiles(
+            files = items,
+            showHidden = false,
+            query = "",
+            sortMode = SftpSortMode.NAME,
+            ascending = true,
+            foldersFirst = true
+        )
+        assertEquals(listOf("beta", "alpha.log", "zeta.txt"), foldersFirstVisible.map { it.name })
+
+        val bySizeDescWithHidden = sortRemoteFiles(
+            files = items,
+            showHidden = true,
+            query = "",
+            sortMode = SftpSortMode.SIZE,
+            ascending = false,
+            foldersFirst = false
+        )
+        assertEquals(listOf("alpha.log", "zeta.txt", ".env", "beta"), bySizeDescWithHidden.map { it.name })
+    }
+
+    @Test
+    fun `local workspace manager supports CRUD, duplicate, text read write, and root containment`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val workspace = LocalWorkspaceManager(context)
+        val root = workspace.defaultRootDir()
+        assertTrue(workspace.isWithinAllowedRoots(root))
+        assertFalse(workspace.isWithinAllowedRoots(java.io.File("/data/local/tmp/outside")))
+
+        val folder = workspace.createDirectory(root, "deploy_configs")
+        val file = workspace.createEmptyFile(folder, "nginx.conf")
+        workspace.writeTextFile(file, "server { listen 80; }\n")
+        assertEquals("server { listen 80; }\n", workspace.readTextFile(file))
+
+        val copy = workspace.duplicate(file)
+        assertEquals("nginx_1.conf", copy.name)
+
+        val renamed = workspace.rename(copy, "nginx_backup.conf")
+        assertEquals("nginx_backup.conf", renamed.name)
+
+        val listed = workspace.listDirectory(folder)
+        assertEquals(setOf("nginx.conf", "nginx_backup.conf"), listed.map { it.name }.toSet())
+
+        workspace.deleteAll(listOf(folder))
+        assertFalse(folder.exists())
+    }
+
+    @Test
+    fun `server telemetry parser computes delta CPU, per-core usage, RAM, disk IO, net speeds, and temps`() {
+        val sep = ServerTelemetryParser.SEPARATOR
+        val sample1 = listOf(
+            "prod-web-01",
+            "6.8.0-45-generic x86_64",
+            "PRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\nNAME=\"Ubuntu\"",
+            "270060.45 980123.12",
+            "0.64 0.58 0.42 1/412 12345",
+            """
+                cpu  1000 100 300 8000 200 50 50 0
+                cpu0 500 50 150 4000 100 25 25 0
+                cpu1 500 50 150 4000 100 25 25 0
+            """.trimIndent(),
+            """
+                MemTotal:       16384000 kB
+                MemFree:         2048000 kB
+                MemAvailable:    8192000 kB
+                Buffers:          512000 kB
+                Cached:          4096000 kB
+                SReclaimable:     512000 kB
+                Shmem:            256000 kB
+                SwapTotal:       4096000 kB
+                SwapFree:        3072000 kB
+            """.trimIndent(),
+            """
+                Filesystem     1024-blocks     Used Available Capacity Mounted on
+                /dev/sda1        104857600 41943040  62914560      40% /
+                tmpfs              8192000        0   8192000       0% /dev/shm
+                overlay           10000000  5000000   5000000      50% /var/lib/docker/overlay2
+                /dev/sdb1        209715200 52428800 157286400      25% /data
+            """.trimIndent(),
+            """
+                   8       0 sda 100 0 2000 0 100 0 4000 0 0 0 0
+                   8       1 sda1 100 0 2000 0 100 0 4000 0 0 0 0
+                   7       0 loop0 50 0 500 0 0 0 0 0 0 0 0
+            """.trimIndent(),
+            """
+                Inter-|   Receive                                                |  Transmit
+                 face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+                    lo: 9999999 100 0 0 0 0 0 0 9999999 100 0 0 0 0 0 0
+                  eth0: 1000000 500 0 0 0 0 0 0 2000000 400 0 0 0 0 0 0
+            """.trimIndent(),
+            """
+                x86_pkg_temp:54000
+                acpitz:41500
+            """.trimIndent(),
+            "model name\t: AMD EPYC 7543 32-Core Processor"
+        ).joinToString("\n$sep\n")
+
+        val res1 = ServerTelemetryParser.parseRawTelemetry(sample1, timestampMs = 10_000L)
+        val snap1 = res1.snapshot
+        assertEquals("prod-web-01", snap1.hostname)
+        assertEquals("Ubuntu 24.04.1 LTS", snap1.osName)
+        assertEquals("6.8.0-45-generic", snap1.kernel)
+        assertEquals("x86_64", snap1.arch)
+        assertEquals("AMD EPYC 7543 32-Core Processor", snap1.cpu.modelName)
+        assertEquals(2, snap1.cpu.coreCount)
+        assertEquals(0f, snap1.cpu.totalPercent, 0.01f)
+        assertEquals(270060L, snap1.uptimeSeconds)
+        assertEquals(0.64f, snap1.load1, 0.001f)
+
+        // RAM & Swap
+        assertEquals(16384000L * 1024L, snap1.memory.totalBytes)
+        assertEquals(8192000L * 1024L, snap1.memory.usedBytes)
+        assertEquals(1024000L * 1024L, snap1.memory.swapUsedBytes)
+        assertEquals(50f, snap1.memory.usedPercent, 0.1f)
+
+        // Disks filtered (no tmpfs / overlay)
+        assertEquals(listOf("/", "/data"), snap1.disks.map { it.mount })
+        assertEquals(40f, snap1.primaryDiskPercent, 0.1f)
+
+        // Net excludes lo
+        assertEquals(listOf("eth0"), snap1.netInterfaces.map { it.name })
+
+        // Temps converted from millidegrees and sorted hottest first
+        assertEquals(2, snap1.temps.size)
+        assertEquals("x86_pkg_temp", snap1.temps[0].label)
+        assertEquals(54f, snap1.temps[0].celsius, 0.01f)
+        assertEquals(41.5f, snap1.temps[1].celsius, 0.01f)
+
+        // Second sample 2.0 seconds later -> verifies delta CPU, per-core, Disk I/O, Network B/s & history
+        val sample2 = listOf(
+            "prod-web-01",
+            "6.8.0-45-generic x86_64",
+            "PRETTY_NAME=\"Ubuntu 24.04.1 LTS\"",
+            "270062.45 980125.12",
+            "0.72 0.60 0.44 2/415 12350",
+            """
+                cpu  1060 100 320 8100 220 50 50 0
+                cpu0 550 50 160 4030 110 25 25 0
+                cpu1 510 50 160 4070 110 25 25 0
+            """.trimIndent(),
+            "MemTotal: 16384000 kB\nMemAvailable: 8192000 kB",
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 104857600 41943040 62914560 40% /",
+            "   8       0 sda 110 0 2020 0 110 0 4040 0 0 0 0",
+            "lo: 9999999 100 0 0 0 0 0 0 9999999 100 0 0 0 0 0 0\neth0: 1004096 510 0 0 0 0 0 0 2002048 405 0 0 0 0 0 0",
+            "x86_pkg_temp:56000",
+            "model name : AMD EPYC 7543 32-Core Processor"
+        ).joinToString("\n$sep\n")
+
+        val res2 = ServerTelemetryParser.parseRawTelemetry(
+            raw = sample2,
+            timestampMs = 12_000L,
+            previousCounters = res1.counters,
+            previousSnapshot = res1.snapshot
+        )
+        val snap2 = res2.snapshot
+        // dt = 60(user) + 20(sys) + 100(idle) + 20(iowait) = 200; idleAll delta = 120 -> busy = 80 / 200 = 40%
+        assertEquals(40f, snap2.cpu.totalPercent, 0.1f)
+        assertEquals(30f, snap2.cpu.userPercent, 0.1f)
+        assertEquals(10f, snap2.cpu.systemPercent, 0.1f)
+        assertEquals(10f, snap2.cpu.iowaitPercent, 0.1f)
+        // cpu0: dt = 50 + 10 + 30 + 10 = 100, busy = 60 -> 60%; cpu1: dt = 10 + 10 + 70 + 10 = 100, busy = 20 -> 20%
+        assertEquals(60f, snap2.cpu.corePercents[0], 0.1f)
+        assertEquals(20f, snap2.cpu.corePercents[1], 0.1f)
+
+        // Disk I/O: read 20 sectors * 512 / 2s = 5120 B/s; write 40 sectors * 512 / 2s = 10240 B/s
+        assertEquals(5120L, snap2.diskIo.readBytesPerSec)
+        assertEquals(10240L, snap2.diskIo.writeBytesPerSec)
+
+        // Network: RX 4096 / 2s = 2048 B/s; TX 2048 / 2s = 1024 B/s
+        assertEquals(2048L, snap2.totalRxBytesPerSec)
+        assertEquals(1024L, snap2.totalTxBytesPerSec)
+
+        // History appended
+        assertEquals(2, snap2.cpuHistory.size)
+        assertEquals(40f, snap2.cpuHistory.last(), 0.1f)
+
+        // Formatters
+        assertEquals("3d 3h", ServerTelemetryParser.formatUptime(270_060L))
+        assertEquals("2h 5m", ServerTelemetryParser.formatUptime(7_500L))
+        assertEquals("14m", ServerTelemetryParser.formatUptime(840L))
+        assertEquals("-", ServerTelemetryParser.formatUptime(0L))
+        assertEquals("2.0 KB/s", ServerTelemetryParser.formatSpeedBps(2048L))
+        assertEquals("54°C", ServerTelemetryParser.formatCelsius(54.2f))
+    }
+
+    @Test
+    fun `server ops parsers handle docker merge, ps output, systemd units, shell guards, and WoL packets`() {
+        // 1. Docker ps + stats merge (with podman runtime fallback test)
+        val dockerRaw = listOf(
+            "podman",
+            "abc123def456789\tnginx-edge\tnginx:alpine\trunning\tUp 3 days\t0.0.0.0:80->80/tcp\n" +
+                "fed987cba654321\tredis-cache\tredis:7\texited\tExited (0) 2h ago\t",
+            "abc123def456\tnginx-edge\t12.50%\t48.2MiB / 16GiB\t0.30%\t1.2MB / 800KB\t0B / 0B\t5"
+        ).joinToString("\n${ServerOpsParsers.DOCKER_SEP}\n")
+
+        val dkr = ServerOpsParsers.parseDockerOutput(dockerRaw)
+        assertEquals("podman", dkr.runtime)
+        assertFalse(dkr.isUnavailable)
+        assertEquals(2, dkr.containers.size)
+        assertEquals("nginx-edge", dkr.containers[0].name)
+        assertTrue(dkr.containers[0].isRunning)
+        assertEquals(12.5f, dkr.containers[0].cpuPercent, 0.01f)
+        assertEquals(5, dkr.containers[0].pids)
+        assertFalse(dkr.containers[1].isRunning)
+
+        assertTrue(ServerOpsParsers.parseDockerOutput("UNAVAILABLE").isUnavailable)
+
+        // 2. Process table parser
+        val psRaw = """
+              1421     1 www-data 14.2  2.8 456780 Ssl  nginx   nginx: worker process
+                 1     0 root      0.1  0.1  12040 Ss   systemd /sbin/init
+        """.trimIndent()
+        val procs = ServerOpsParsers.parseProcessOutput(psRaw)
+        assertEquals(2, procs.size)
+        assertEquals(1421, procs[0].pid)
+        assertEquals("www-data", procs[0].user)
+        assertEquals(14.2f, procs[0].cpuPercent, 0.01f)
+        assertEquals(456780L, procs[0].rssKb)
+        assertEquals("nginx: worker process", procs[0].args)
+
+        // 3. Systemd units parser (failed first, then active, then inactive)
+        val svcRaw = """
+            ssh.service       loaded active   running OpenBSD Secure Shell server
+            backup.service    loaded failed   failed  Nightly Backup Job
+            cron.service      loaded inactive dead    Regular background program
+        """.trimIndent()
+        val svcRes = ServerOpsParsers.parseSystemdOutput(svcRaw)
+        assertFalse(svcRes.isUnavailable)
+        assertEquals(listOf("backup.service", "ssh.service", "cron.service"), svcRes.services.map { it.unit })
+        assertTrue(svcRes.services[0].isFailed)
+        assertTrue(svcRes.services[1].isActive)
+        assertEquals("ssh", svcRes.services[1].shortName)
+
+        // 4. Security guards (shell injection rejection)
+        assertTrue(ServerOpsParsers.isValidContainerId("abc123_web-1"))
+        assertFalse(ServerOpsParsers.isValidContainerId("abc; rm -rf /"))
+        assertTrue(ServerOpsParsers.isValidServiceUnit("nginx@prod.service"))
+        assertFalse(ServerOpsParsers.isValidServiceUnit("nginx.service && id"))
+        assertEquals("'it'\\''s safe'", ServerOpsParsers.shellQuote("it's safe"))
+
+        // 5. Wake-on-LAN MAC normalization, persistence codec & 102-byte magic packet
+        assertEquals("AA:BB:CC:DD:EE:FF", ServerOpsParsers.normalizeMacAddress("aa-bb-cc-dd-ee-ff"))
+        assertEquals(null, ServerOpsParsers.normalizeMacAddress("not-a-mac"))
+        val packet = WakeOnLanSender.buildMagicPacket("aa-bb-cc-dd-ee-ff")
+        assertEquals(102, packet.size)
+        for (i in 0 until 6) assertEquals(0xFF.toByte(), packet[i])
+        assertEquals(0xAA.toByte(), packet[6])
+        assertEquals(0xFF.toByte(), packet[11])
+        assertEquals(0xAA.toByte(), packet[96])
+
+        val cfgMap = mapOf(7L to WolHostConfig("AA:BB:CC:DD:EE:FF", "192.168.1.255", 9))
+        val decoded = ServerOpsParsers.decodeWolConfigs(ServerOpsParsers.encodeWolConfigs(cfgMap))
+        assertEquals(cfgMap, decoded)
     }
 }

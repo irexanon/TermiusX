@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.termiusx.monitor.ServerOpsParsers
+import com.termiusx.monitor.WolHostConfig
 import com.termiusx.ui.theme.TerminalFontOption
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -95,7 +97,10 @@ data class UserPreferences(
     val keepAliveMaxCount: Int = 1,
     val defaultCompression: Boolean = false,
     val autoReconnectOnNetworkChange: Boolean = true,
-    val legacyBackspace: Boolean = false
+    val legacyBackspace: Boolean = false,
+    val sftpShowFoldersFirst: Boolean = true,
+    val sftpOpenLastPath: Boolean = true,
+    val wolConfigs: Map<Long, WolHostConfig> = emptyMap()
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -136,6 +141,9 @@ class UserPreferencesRepository(private val context: Context) {
         val DEFAULT_COMPRESSION = booleanPreferencesKey("default_compression")
         val AUTO_RECONNECT_NET = booleanPreferencesKey("auto_reconnect_network")
         val LEGACY_BACKSPACE = booleanPreferencesKey("legacy_backspace")
+        val SFTP_FOLDERS_FIRST = booleanPreferencesKey("sftp_folders_first")
+        val SFTP_OPEN_LAST_PATH = booleanPreferencesKey("sftp_open_last_path")
+        val WOL_CONFIGS = stringPreferencesKey("wol_configs_v1")
     }
 
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -185,7 +193,10 @@ class UserPreferencesRepository(private val context: Context) {
             keepAliveMaxCount = prefs[Keys.KEEP_ALIVE_MAX_COUNT] ?: 1,
             defaultCompression = prefs[Keys.DEFAULT_COMPRESSION] ?: false,
             autoReconnectOnNetworkChange = prefs[Keys.AUTO_RECONNECT_NET] ?: true,
-            legacyBackspace = prefs[Keys.LEGACY_BACKSPACE] ?: false
+            legacyBackspace = prefs[Keys.LEGACY_BACKSPACE] ?: false,
+            sftpShowFoldersFirst = prefs[Keys.SFTP_FOLDERS_FIRST] ?: true,
+            sftpOpenLastPath = prefs[Keys.SFTP_OPEN_LAST_PATH] ?: true,
+            wolConfigs = ServerOpsParsers.decodeWolConfigs(prefs[Keys.WOL_CONFIGS].orEmpty())
         )
     }
 
@@ -232,6 +243,18 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun updateDefaultCompression(enabled: Boolean) = context.dataStore.edit { it[Keys.DEFAULT_COMPRESSION] = enabled }
     suspend fun updateAutoReconnectOnNetworkChange(enabled: Boolean) = context.dataStore.edit { it[Keys.AUTO_RECONNECT_NET] = enabled }
     suspend fun updateLegacyBackspace(enabled: Boolean) = context.dataStore.edit { it[Keys.LEGACY_BACKSPACE] = enabled }
+    suspend fun updateSftpShowFoldersFirst(enabled: Boolean) = context.dataStore.edit { it[Keys.SFTP_FOLDERS_FIRST] = enabled }
+    suspend fun updateSftpOpenLastPath(enabled: Boolean) = context.dataStore.edit { it[Keys.SFTP_OPEN_LAST_PATH] = enabled }
+    suspend fun saveWolConfig(hostId: Long, config: WolHostConfig?) = context.dataStore.edit { prefs ->
+        val current = ServerOpsParsers.decodeWolConfigs(prefs[Keys.WOL_CONFIGS].orEmpty()).toMutableMap()
+        if (config == null || config.macAddress.isBlank()) {
+            current.remove(hostId)
+        } else {
+            val normalized = ServerOpsParsers.normalizeMacAddress(config.macAddress) ?: return@edit
+            current[hostId] = config.copy(macAddress = normalized)
+        }
+        prefs[Keys.WOL_CONFIGS] = ServerOpsParsers.encodeWolConfigs(current)
+    }
 
     suspend fun resetAllPreferences() = context.dataStore.edit { prefs ->
         val done = prefs[Keys.ONBOARDING_DONE] ?: true

@@ -22,6 +22,7 @@ import com.termiusx.data.preferences.ShakeAction
 import com.termiusx.data.preferences.UserPreferences
 import com.termiusx.data.preferences.UserPreferencesRepository
 import com.termiusx.data.repository.VaultRepository
+import com.termiusx.monitor.WolHostConfig
 import com.termiusx.security.VaultCrypto
 import com.termiusx.ssh.SshConfigParser
 import com.termiusx.ssh.SshKeyAlgorithm
@@ -255,6 +256,14 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
 
     fun openSftpForHost(host: HostEntity, initialPath: String? = null): String {
         return sessionManager.openSftpSession(host, preferences.value.defaultThemeId, initialPath)
+    }
+
+    fun setSftpShowFoldersFirst(enabled: Boolean) {
+        viewModelScope.launch { prefsRepository.updateSftpShowFoldersFirst(enabled) }
+    }
+
+    fun setSftpOpenLastPath(enabled: Boolean) {
+        viewModelScope.launch { prefsRepository.updateSftpOpenLastPath(enabled) }
     }
 
     fun quickConnect(
@@ -708,6 +717,9 @@ class TermiVaultViewModel(application: Application) : AndroidViewModel(applicati
     fun setDefaultCompression(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateDefaultCompression(enabled) }
     fun setAutoReconnectOnNetworkChange(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateAutoReconnectOnNetworkChange(enabled) }
     fun setLegacyBackspace(enabled: Boolean) = viewModelScope.launch { prefsRepository.updateLegacyBackspace(enabled) }
+    fun saveWolConfig(hostId: Long, config: WolHostConfig?) = viewModelScope.launch {
+        prefsRepository.saveWolConfig(hostId, config)
+    }
     fun resetPreferences() = viewModelScope.launch {
         prefsRepository.resetAllPreferences()
         _statusMessage.value = "Preferences reset to defaults"

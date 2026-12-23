@@ -2,4 +2,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="shared_files" path="shared/" />
     <files-path name="local_files" path="." />
+    <external-files-path name="app_external_files" path="." />
+    <external-path name="external_files" path="." />
 </paths>

@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -118,14 +119,18 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.termiusx.data.local.ConnectionProtocol
+import com.termiusx.data.local.HostEntity
 import com.termiusx.data.preferences.HardwareKeyAction
 import com.termiusx.data.preferences.ShakeAction
+import com.termiusx.monitor.ServerConnStatus
 import com.termiusx.ssh.SshConfigParser
 import com.termiusx.terminal.SessionStatus
 import com.termiusx.terminal.TerminalTabState
 import com.termiusx.ui.MainDestination
 import com.termiusx.ui.TermiVaultViewModel
 import com.termiusx.ui.VaultCategory
+import com.termiusx.ui.monitor.ServerDetailScreen
+import com.termiusx.ui.monitor.ServerMonitorScreen
 import com.termiusx.ui.onboarding.WelcomeOnboardingScreen
 import com.termiusx.ui.security.BiometricLockOverlay
 import com.termiusx.ui.security.HostKeyVerificationDialog
@@ -296,6 +301,7 @@ private fun TermiVaultAppRoot(
     val terminalTabs by viewModel.sessionManager.terminalTabs.collectAsStateWithLifecycle()
     val activeTerminalTabId by viewModel.sessionManager.activeTerminalTabId.collectAsStateWithLifecycle()
     val sftpTabs by viewModel.sessionManager.sftpTabs.collectAsStateWithLifecycle()
+    val monitorStates by viewModel.sessionManager.serverMonitor.states.collectAsStateWithLifecycle()
     val hostKeyPrompt by viewModel.sessionManager.hostKeyPrompt.collectAsStateWithLifecycle()
     val kbiPrompt by viewModel.sessionManager.keyboardInteractivePrompt.collectAsStateWithLifecycle()
 
@@ -304,24 +310,62 @@ private fun TermiVaultAppRoot(
     var currentDestinationName by rememberSaveable { mutableStateOf(MainDestination.HOSTS.name) }
     var isTerminalFullscreen by rememberSaveable { mutableStateOf(false) }
     var isSftpOverlayOpen by rememberSaveable { mutableStateOf(false) }
+    var isMonitorOverlayOpen by rememberSaveable { mutableStateOf(false) }
+    var monitorDetailHostId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var monitorOpenedFromDetailOnly by rememberSaveable { mutableStateOf(false) }
+    val monitorDetailHost = remember(monitorDetailHostId, hosts) {
+        monitorDetailHostId?.let { id -> hosts.firstOrNull { it.id == id } }
+    }
     val currentDestination = remember(currentDestinationName) {
         runCatching { MainDestination.valueOf(currentDestinationName) }.getOrDefault(MainDestination.HOSTS)
     }
 
     fun navigateTo(dest: MainDestination) {
         isSftpOverlayOpen = false
+        isMonitorOverlayOpen = false
+        monitorDetailHostId = null
         currentDestinationName = dest.name
     }
 
     fun openTerminalFullscreen() {
         isSftpOverlayOpen = false
+        isMonitorOverlayOpen = false
+        monitorDetailHostId = null
         isTerminalFullscreen = true
         currentDestinationName = MainDestination.CONNECTIONS.name
     }
 
     fun openSftpOverlay() {
         isTerminalFullscreen = false
+        isMonitorOverlayOpen = false
+        monitorDetailHostId = null
         isSftpOverlayOpen = true
+    }
+
+    fun openMonitorOverlay() {
+        isTerminalFullscreen = false
+        isSftpOverlayOpen = false
+        monitorDetailHostId = null
+        monitorOpenedFromDetailOnly = false
+        isMonitorOverlayOpen = true
+    }
+
+    fun openMonitorForHost(host: HostEntity, fromDashboard: Boolean) {
+        isTerminalFullscreen = false
+        isSftpOverlayOpen = false
+        monitorDetailHostId = host.id
+        monitorOpenedFromDetailOnly = !fromDashboard
+        isMonitorOverlayOpen = true
+    }
+
+    fun closeMonitorDetail() {
+        if (monitorOpenedFromDetailOnly) {
+            isMonitorOverlayOpen = false
+            monitorDetailHostId = null
+            monitorOpenedFromDetailOnly = false
+        } else {
+            monitorDetailHostId = null
+        }
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -337,6 +381,7 @@ private fun TermiVaultAppRoot(
     val isActiveTerminalScreen = currentDestination == MainDestination.CONNECTIONS &&
         isTerminalFullscreen &&
         !isSftpOverlayOpen &&
+        !isMonitorOverlayOpen &&
         terminalTabs.isNotEmpty()
     val activeTermTab = terminalTabs.firstOrNull { it.id == activeTerminalTabId } ?: terminalTabs.lastOrNull()
     val activeTermScheme = TerminalThemes.byId(activeTermTab?.themeId ?: prefs.defaultThemeId)
@@ -584,6 +629,14 @@ private fun TermiVaultAppRoot(
 
     if (drawerState.isOpen) {
         BackHandler { scope.launch { drawerState.close() } }
+    } else if (isMonitorOverlayOpen) {
+        BackHandler {
+            if (monitorDetailHost != null) closeMonitorDetail()
+            else {
+                isMonitorOverlayOpen = false
+                monitorDetailHostId = null
+            }
+        }
     } else if (isSftpOverlayOpen) {
         BackHandler { isSftpOverlayOpen = false }
     } else if (isActiveTerminalScreen) {
@@ -615,7 +668,7 @@ private fun TermiVaultAppRoot(
 
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = !isActiveTerminalScreen && (currentDestination == MainDestination.HOSTS || isSftpOverlayOpen || drawerState.isOpen),
+            gesturesEnabled = !isActiveTerminalScreen && (currentDestination == MainDestination.HOSTS || isSftpOverlayOpen || (isMonitorOverlayOpen && monitorDetailHost == null) || drawerState.isOpen),
             drawerContent = {
                 ModalDrawerSheet(
                     drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -673,7 +726,7 @@ private fun TermiVaultAppRoot(
 
                         // Hosts
                         run {
-                            val selected = !isSftpOverlayOpen && currentDestination == MainDestination.HOSTS && selectedCategory == VaultCategory.HOSTS
+                            val selected = !isSftpOverlayOpen && !isMonitorOverlayOpen && currentDestination == MainDestination.HOSTS && selectedCategory == VaultCategory.HOSTS
                             DrawerMenuEntry(
                                 label = VaultCategory.HOSTS.label,
                                 icon = Icons.Filled.Dns,
@@ -703,6 +756,20 @@ private fun TermiVaultAppRoot(
                             }
                         )
 
+                        // Server Monitor directly in side drawer
+                        DrawerMenuEntry(
+                            label = "Monitor",
+                            icon = Icons.Filled.MonitorHeart,
+                            count = monitorStates.values.count { it.status == ServerConnStatus.ONLINE },
+                            selected = isMonitorOverlayOpen,
+                            colors = drawerItemColors,
+                            testTag = "drawer_monitor",
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                openMonitorOverlay()
+                            }
+                        )
+
                         val secondaryWorkspaceItems = listOf(
                             Triple(VaultCategory.KEYCHAIN, Icons.Filled.VpnKey, keychain.size),
                             Triple(VaultCategory.PORT_FORWARDING, Icons.Filled.Router, portForwards.size),
@@ -710,7 +777,7 @@ private fun TermiVaultAppRoot(
                         )
 
                         secondaryWorkspaceItems.forEach { (category, icon, count) ->
-                            val selected = !isSftpOverlayOpen && currentDestination == MainDestination.HOSTS && selectedCategory == category
+                            val selected = !isSftpOverlayOpen && !isMonitorOverlayOpen && currentDestination == MainDestination.HOSTS && selectedCategory == category
                             DrawerMenuEntry(
                                 label = category.label,
                                 icon = icon,
@@ -739,7 +806,7 @@ private fun TermiVaultAppRoot(
                         )
 
                         advancedItems.forEach { (category, icon, count) ->
-                            val selected = !isSftpOverlayOpen && currentDestination == MainDestination.HOSTS && selectedCategory == category
+                            val selected = !isSftpOverlayOpen && !isMonitorOverlayOpen && currentDestination == MainDestination.HOSTS && selectedCategory == category
                             DrawerMenuEntry(
                                 label = category.label,
                                 icon = icon,
@@ -808,7 +875,7 @@ private fun TermiVaultAppRoot(
                             .padding(innerPadding)
                             .consumeWindowInsets(innerPadding)
                     ) {
-                        if (!isSftpOverlayOpen) {
+                        if (!isSftpOverlayOpen && !isMonitorOverlayOpen) {
                             NavigationRail(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = if (isActiveTerminalScreen) {
@@ -863,6 +930,8 @@ private fun TermiVaultAppRoot(
                         ) {
                             MainBodyContent(
                                 isSftpOverlayOpen = isSftpOverlayOpen,
+                                isMonitorOverlayOpen = isMonitorOverlayOpen,
+                                monitorDetailHost = monitorDetailHost,
                                 destination = currentDestination,
                                 viewModel = viewModel,
                                 isExpandedScreen = true,
@@ -871,6 +940,13 @@ private fun TermiVaultAppRoot(
                                 onOpenDrawer = { scope.launch { drawerState.open() } },
                                 onCloseSftp = { isSftpOverlayOpen = false },
                                 onOpenSftp = { openSftpOverlay() },
+                                onCloseMonitor = {
+                                    isMonitorOverlayOpen = false
+                                    monitorDetailHostId = null
+                                },
+                                onOpenMonitorDetail = { host -> openMonitorForHost(host, fromDashboard = true) },
+                                onOpenMonitorFromHost = { host -> openMonitorForHost(host, fromDashboard = false) },
+                                onCloseMonitorDetail = { closeMonitorDetail() },
                                 onOpenTerminalFullscreen = { openTerminalFullscreen() },
                                 onExitTerminalFullscreen = { isTerminalFullscreen = false }
                             )
@@ -888,7 +964,7 @@ private fun TermiVaultAppRoot(
                         )
                     },
                     bottomBar = {
-                        if (!isActiveTerminalScreen && !isSftpOverlayOpen) {
+                        if (!isActiveTerminalScreen && !isSftpOverlayOpen && !isMonitorOverlayOpen) {
                             Column {
                                 HorizontalDivider(
                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -955,6 +1031,8 @@ private fun TermiVaultAppRoot(
                     ) {
                         MainBodyContent(
                             isSftpOverlayOpen = isSftpOverlayOpen,
+                            isMonitorOverlayOpen = isMonitorOverlayOpen,
+                            monitorDetailHost = monitorDetailHost,
                             destination = currentDestination,
                             viewModel = viewModel,
                             isExpandedScreen = false,
@@ -963,6 +1041,13 @@ private fun TermiVaultAppRoot(
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onCloseSftp = { isSftpOverlayOpen = false },
                             onOpenSftp = { openSftpOverlay() },
+                            onCloseMonitor = {
+                                isMonitorOverlayOpen = false
+                                monitorDetailHostId = null
+                            },
+                            onOpenMonitorDetail = { host -> openMonitorForHost(host, fromDashboard = true) },
+                            onOpenMonitorFromHost = { host -> openMonitorForHost(host, fromDashboard = false) },
+                            onCloseMonitorDetail = { closeMonitorDetail() },
                             onOpenTerminalFullscreen = { openTerminalFullscreen() },
                             onExitTerminalFullscreen = { isTerminalFullscreen = false }
                         )
@@ -1136,6 +1221,8 @@ private fun DrawerMenuEntry(
 @Composable
 private fun MainBodyContent(
     isSftpOverlayOpen: Boolean,
+    isMonitorOverlayOpen: Boolean,
+    monitorDetailHost: HostEntity?,
     destination: MainDestination,
     viewModel: TermiVaultViewModel,
     isExpandedScreen: Boolean,
@@ -1144,9 +1231,46 @@ private fun MainBodyContent(
     onOpenDrawer: () -> Unit,
     onCloseSftp: () -> Unit,
     onOpenSftp: () -> Unit,
+    onCloseMonitor: () -> Unit,
+    onOpenMonitorDetail: (HostEntity) -> Unit,
+    onOpenMonitorFromHost: (HostEntity) -> Unit,
+    onCloseMonitorDetail: () -> Unit,
     onOpenTerminalFullscreen: () -> Unit,
     onExitTerminalFullscreen: () -> Unit
 ) {
+    if (isMonitorOverlayOpen) {
+        if (monitorDetailHost != null) {
+            ServerDetailScreen(
+                host = monitorDetailHost,
+                viewModel = viewModel,
+                onBack = onCloseMonitorDetail,
+                onOpenSsh = { host ->
+                    viewModel.connectHost(host, forceNewTab = false)
+                    onOpenTerminalFullscreen()
+                },
+                onOpenSftp = { host ->
+                    viewModel.openSftpForHost(host)
+                    onOpenSftp()
+                }
+            )
+        } else {
+            ServerMonitorScreen(
+                viewModel = viewModel,
+                onBack = onCloseMonitor,
+                onOpenHostDetail = onOpenMonitorDetail,
+                onOpenSsh = { host ->
+                    viewModel.connectHost(host, forceNewTab = false)
+                    onOpenTerminalFullscreen()
+                },
+                onOpenSftp = { host ->
+                    viewModel.openSftpForHost(host)
+                    onOpenSftp()
+                }
+            )
+        }
+        return
+    }
+
     if (isSftpOverlayOpen) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
@@ -1188,7 +1312,8 @@ private fun MainBodyContent(
             isExpandedScreen = isExpandedScreen,
             onOpenDrawer = onOpenDrawer,
             onOpenTerminalWorkspace = onOpenTerminalFullscreen,
-            onOpenSftpWorkspace = onOpenSftp
+            onOpenSftpWorkspace = onOpenSftp,
+            onOpenMonitor = onOpenMonitorFromHost
         )
         MainDestination.CONNECTIONS -> TerminalWorkspaceScreen(
             viewModel = viewModel,

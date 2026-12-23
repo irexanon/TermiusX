@@ -73,6 +73,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Schedule
@@ -162,7 +163,8 @@ fun VaultsScreen(
     isExpandedScreen: Boolean,
     onOpenDrawer: () -> Unit,
     onOpenTerminalWorkspace: () -> Unit,
-    onOpenSftpWorkspace: () -> Unit
+    onOpenSftpWorkspace: () -> Unit,
+    onOpenMonitor: (HostEntity) -> Unit
 ) {
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -648,6 +650,7 @@ fun VaultsScreen(
                             viewModel.openSftpForHost(host)
                             onOpenSftpWorkspace()
                         },
+                        onOpenMonitor = onOpenMonitor,
                         onEditHost = { editingHost = it },
                         onDuplicateHost = { viewModel.duplicateHost(it) },
                         onToggleFavorite = { viewModel.toggleHostFavorite(it) },
@@ -947,6 +950,7 @@ private fun HostsSection(
     onSelectActiveTab: (String) -> Unit,
     onCloseActiveTab: (String) -> Unit,
     onOpenSftp: (HostEntity) -> Unit,
+    onOpenMonitor: (HostEntity) -> Unit,
     onEditHost: (HostEntity) -> Unit,
     onDuplicateHost: (HostEntity) -> Unit,
     onToggleFavorite: (HostEntity) -> Unit,
@@ -1078,6 +1082,7 @@ private fun HostsSection(
                                                 onSelectActiveTab = onSelectActiveTab,
                                                 onCloseActiveTab = onCloseActiveTab,
                                                 onSftp = onOpenSftp,
+                                                onMonitor = onOpenMonitor,
                                                 onEdit = onEditHost,
                                                 onDuplicate = onDuplicateHost,
                                                 onToggleFavorite = onToggleFavorite,
@@ -1107,6 +1112,7 @@ private fun HostsSection(
                                                 onSelectActiveTab = onSelectActiveTab,
                                                 onCloseActiveTab = onCloseActiveTab,
                                                 onSftp = { onOpenSftp(host) },
+                                                onMonitor = { onOpenMonitor(host) },
                                                 onEdit = { onEditHost(host) },
                                                 onDuplicate = { onDuplicateHost(host) },
                                                 onToggleFavorite = { onToggleFavorite(host) },
@@ -1208,6 +1214,7 @@ private fun HostsSection(
                                 onSelectActiveTab = onSelectActiveTab,
                                 onCloseActiveTab = onCloseActiveTab,
                                 onSftp = onOpenSftp,
+                                onMonitor = onOpenMonitor,
                                 onEdit = onEditHost,
                                 onDuplicate = onDuplicateHost,
                                 onToggleFavorite = onToggleFavorite,
@@ -1237,6 +1244,7 @@ private fun HostsSection(
                                 onSelectActiveTab = onSelectActiveTab,
                                 onCloseActiveTab = onCloseActiveTab,
                                 onSftp = { onOpenSftp(host) },
+                                onMonitor = { onOpenMonitor(host) },
                                 onEdit = { onEditHost(host) },
                                 onDuplicate = { onDuplicateHost(host) },
                                 onToggleFavorite = { onToggleFavorite(host) },
@@ -1351,18 +1359,36 @@ private fun HostsSection(
                             Text("Open Terminal")
                         }
                         if (protocol == ConnectionProtocol.SSH || protocol == ConnectionProtocol.RESILIENT_SSH) {
-                            FilledTonalButton(
-                                onClick = { onOpenSftp(target) },
-                                shape = CircleShape,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                ),
-                                modifier = Modifier.fillMaxWidth().height(48.dp)
-                            ) {
-                                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Browse SFTP")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = { onOpenSftp(target) },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                    ),
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) {
+                                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("SFTP")
+                                }
+                                FilledTonalButton(
+                                    onClick = { onOpenMonitor(target) },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("btn_host_pane_monitor")
+                                ) {
+                                    Icon(Icons.Filled.MonitorHeart, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Monitor")
+                                }
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1408,6 +1434,7 @@ private fun HostGridRow(
     onSelectActiveTab: (String) -> Unit,
     onCloseActiveTab: (String) -> Unit,
     onSftp: (HostEntity) -> Unit,
+    onMonitor: (HostEntity) -> Unit,
     onEdit: (HostEntity) -> Unit,
     onDuplicate: (HostEntity) -> Unit,
     onToggleFavorite: (HostEntity) -> Unit,
@@ -1432,6 +1459,7 @@ private fun HostGridRow(
                     onSelectActiveTab = onSelectActiveTab,
                     onCloseActiveTab = onCloseActiveTab,
                     onSftp = { onSftp(host) },
+                    onMonitor = { onMonitor(host) },
                     onEdit = { onEdit(host) },
                     onDuplicate = { onDuplicate(host) },
                     onToggleFavorite = { onToggleFavorite(host) },
@@ -1459,6 +1487,7 @@ private fun HostGridCard(
     onSelectActiveTab: (String) -> Unit,
     onCloseActiveTab: (String) -> Unit,
     onSftp: () -> Unit,
+    onMonitor: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -1575,6 +1604,7 @@ private fun HostGridCard(
                                 onConnect = onConnect,
                                 onConnectNewTab = onConnectNewTab,
                                 onSftp = onSftp,
+                                onMonitor = onMonitor,
                                 onEdit = onEdit,
                                 onDuplicate = onDuplicate,
                                 onToggleFavorite = onToggleFavorite,
@@ -1628,6 +1658,7 @@ private fun HostSegmentedRow(
     onSelectActiveTab: (String) -> Unit,
     onCloseActiveTab: (String) -> Unit,
     onSftp: () -> Unit,
+    onMonitor: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -1780,6 +1811,7 @@ private fun HostSegmentedRow(
                         onConnect = onConnect,
                         onConnectNewTab = onConnectNewTab,
                         onSftp = onSftp,
+                        onMonitor = onMonitor,
                         onEdit = onEdit,
                         onDuplicate = onDuplicate,
                         onToggleFavorite = onToggleFavorite,
@@ -1922,6 +1954,7 @@ private fun HostContextMenu(
     onConnect: () -> Unit,
     onConnectNewTab: () -> Unit,
     onSftp: () -> Unit,
+    onMonitor: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -1951,6 +1984,11 @@ private fun HostContextMenu(
                 text = { Text("Open SFTP") },
                 leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = extras.statusSftp) },
                 onClick = { onDismiss(); onSftp() }
+            )
+            DropdownMenuItem(
+                text = { Text("Live Monitor") },
+                leadingIcon = { Icon(Icons.Filled.MonitorHeart, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary) },
+                onClick = { onDismiss(); onMonitor() }
             )
         }
         DropdownMenuItem(
