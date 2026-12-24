@@ -4,7 +4,6 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.termiusx.data.local.AppDatabase
 import com.termiusx.data.local.ConnectionProtocol
 import com.termiusx.data.local.HostEntity
 import com.termiusx.data.local.HostGroupEntity
@@ -22,6 +21,7 @@ import com.termiusx.data.preferences.ShakeAction
 import com.termiusx.data.preferences.UserPreferences
 import com.termiusx.data.preferences.UserPreferencesRepository
 import com.termiusx.data.repository.VaultRepository
+import com.termiusx.di.AppContainer
 import com.termiusx.monitor.WolHostConfig
 import com.termiusx.security.VaultCrypto
 import com.termiusx.ssh.SshConfigParser
@@ -58,11 +58,16 @@ sealed class PinVerifyResult {
     data class LockedOut(val retryAfterSeconds: Int) : PinVerifyResult()
 }
 
-class TermiVaultViewModel(application: Application) : AndroidViewModel(application) {
-    private val db = AppDatabase.getInstance(application)
-    val repository = VaultRepository(db)
-    val prefsRepository = UserPreferencesRepository(application)
-    val sessionManager = TerminalSessionManager(application, repository)
+class TermiVaultViewModel(
+    application: Application,
+    val container: AppContainer
+) : AndroidViewModel(application) {
+
+    constructor(application: Application) : this(application, AppContainer(application))
+
+    val repository: VaultRepository = container.vaultRepository
+    val prefsRepository: UserPreferencesRepository = container.preferencesRepository
+    val sessionManager: TerminalSessionManager = container.sessionManager
 
     private val _preferencesLoaded = MutableStateFlow(false)
     val preferencesLoaded: StateFlow<Boolean> = _preferencesLoaded.asStateFlow()
