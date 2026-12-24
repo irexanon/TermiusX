@@ -515,42 +515,6 @@ fun TerminalWorkspaceScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Button(
-                                onClick = {
-                                    quickConnectInitialTarget = ""
-                                    showQuickConnect = true
-                                },
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("term_empty_quick_connect")
-                            ) {
-                                Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Quick Connect", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.sessionManager.openLocalShell(prefs.defaultThemeId, prefs.autoRecordLogs)
-                                    onEnterFullscreen()
-                                },
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("term_empty_local_shell")
-                            ) {
-                                Icon(Icons.Filled.Terminal, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Local Shell", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                            }
-                        }
                     }
                 }
             }

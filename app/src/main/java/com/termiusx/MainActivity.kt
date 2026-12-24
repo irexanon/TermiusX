@@ -1339,17 +1339,22 @@ private fun MainBodyContent(
                             )
                     }
                     targetState is MainViewStage.Sftp || targetState is MainViewStage.Monitor -> {
-                        (slideInVertically(springSpatial) { it / 10 } +
-                            scaleIn(springScale, initialScale = 0.96f) +
+                        (slideInHorizontally(springSpatial) { it / 6 } +
                             fadeIn(tween(220)))
                             .togetherWith(
-                                scaleOut(tween(160), targetScale = 0.98f) + fadeOut(tween(140))
+                                slideOutHorizontally(tween(180)) { -it / 8 } + fadeOut(tween(140))
+                            )
+                    }
+                    initialState is MainViewStage.Sftp || initialState is MainViewStage.Monitor -> {
+                        (slideInHorizontally(springSpatial) { -it / 8 } + fadeIn(tween(200)))
+                            .togetherWith(
+                                slideOutHorizontally(tween(180)) { it / 6 } + fadeOut(tween(140))
                             )
                     }
                     else -> {
-                        (scaleIn(springScale, initialScale = 0.97f) + fadeIn(tween(200)))
+                        (slideInHorizontally(springSpatial) { it / 8 } + fadeIn(tween(200)))
                             .togetherWith(
-                                slideOutVertically(tween(170)) { it / 10 } + fadeOut(tween(140))
+                                slideOutHorizontally(tween(160)) { -it / 8 } + fadeOut(tween(140))
                             )
                     }
                 }

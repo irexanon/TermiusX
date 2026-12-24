@@ -130,8 +130,21 @@ fun LocalFilePane(
     val roots = remember(workspace, hasFullAccess) { workspace.availableRoots() }
     val defaultRoot = remember(workspace, hasFullAccess) { workspace.defaultRootDir() }
 
-    var files by remember { mutableStateOf<List<LocalFileItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    var files by remember(currentDir) {
+        val initialItems = if (currentDir.exists() && currentDir.isDirectory) {
+            currentDir.listFiles()?.map { f ->
+                LocalFileItem(
+                    name = f.name,
+                    fullPath = f.absolutePath,
+                    isDirectory = f.isDirectory,
+                    sizeBytes = if (f.isDirectory) 0L else f.length(),
+                    modifiedEpochMs = f.lastModified()
+                )
+            }.orEmpty()
+        } else emptyList()
+        mutableStateOf(initialItems)
+    }
+    var isLoading by remember(currentDir) { mutableStateOf(false) }
     var showHidden by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -151,9 +164,10 @@ fun LocalFilePane(
 
     fun reload() {
         scope.launch {
-            isLoading = true
-            files = workspace.listDirectory(currentDir)
-            selectedPaths = selectedPaths.filter { path -> files.any { it.fullPath == path } }.toSet()
+            if (files.isEmpty()) isLoading = true
+            val freshFiles = workspace.listDirectory(currentDir)
+            files = freshFiles
+            selectedPaths = selectedPaths.filter { path -> freshFiles.any { it.fullPath == path } }.toSet()
             isLoading = false
         }
     }
@@ -607,7 +621,7 @@ fun LocalFilePane(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-            if (isLoading) {
+            if (isLoading && files.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(modifier = Modifier.size(32.dp))
                 }
