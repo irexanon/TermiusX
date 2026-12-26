@@ -38,6 +38,7 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_STORE_PASSWORD: ${{ secrets.KEYSTORE_STORE_PASSWORD }}
           KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.KEY_ALIAS }}
         run: |
           KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_STORE_PASSWORD" ] && [ -n "$KEYSTORE_KEY_PASSWORD" ]; then
@@ -62,6 +63,7 @@ jobs:
           {
             echo "KEYSTORE_PATH=$KEYSTORE_FILE"
             echo "STORE_PASSWORD=$STORE_PASS"
+            echo "KEY_ALIAS=${KEY_ALIAS_SECRET:-arshman}"
             echo "KEY_PASSWORD=$KEY_PASS"
           } >> "$GITHUB_ENV"
 
